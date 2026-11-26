@@ -1,0 +1,129 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/domain",
+    "crates/entity",
+    "crates/server",
+    "crates/app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+# Core async & web
+tokio = { version = "1", features = ["full"] }
+axum = { version = "0.8", features = ["multipart", "macros"] }
+axum-extra = { version = "0.12", features = ["cookie"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["compression-gzip", "compression-br", "trace", "set-header", "limit", "fs"] }
+http = "1"
+bytes = "1"
+
+# Leptos 0.8 full-stack
+leptos = { version = "0.8" }
+leptos_axum = { version = "0.8" }
+leptos_router = { version = "0.8" }
+leptos_meta = { version = "0.8" }
+leptos-fetch = { version = "0.4" }
+leptos-use-clipboard = { version = "0.20" }
+leptos-use-on-click-outside = { version = "0.20" }
+leptos-use-fn-debounce-throttle = { version = "0.20" }
+biji-ui = { version = "0.5", default-features = false, features = ["dialog", "alert_dialog", "menu", "tabs", "tooltip", "accordion", "select", "popover", "switch", "collapsible", "toast", "separator"] }
+leptos_ui = { version = "0.3" }
+tw_merge = { version = "0.1" }
+leptos_icons = { version = "0.7" }
+icondata = { version = "0.7", default-features = false, features = ["lucide"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Window",
+    "Document",
+    "Element",
+    "HtmlElement",
+    "HtmlInputElement",
+    "HtmlTextAreaElement",
+    "HtmlSelectElement",
+    "HtmlCanvasElement",
+    "CanvasRenderingContext2d",
+    "DataTransfer",
+    "DragEvent",
+    "File",
+    "FileList",
+    "Blob",
+    "BlobPropertyBag",
+    "Url",
+    "FormData",
+    "Response",
+    "RequestInit",
+    "Headers",
+    "Storage",
+    "Location",
+    "History",
+    "Navigator",
+    "Clipboard",
+    "KeyboardEvent",
+    "MouseEvent",
+    "Event",
+] }
+js-sys = "0.3"
+gloo-timers = { version = "0.3", features = ["futures"] }
+console_error_panic_hook = "0.1"
+
+# Database (SeaORM)
+sea-orm = { version = "1.1", features = [
+    "sqlx-postgres",
+    "runtime-tokio-rustls",
+    "macros",
+    "with-chrono",
+    "with-uuid",
+    "with-json",
+] }
+
+# Auth, HTTP, Config, Validation, Sniffing, Crypto
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
+jsonwebtoken = "9"
+dotenvy = "0.15"
+envy = "0.4"
+garde = { version = "0.23", features = ["derive", "email", "regex", "url"] }
+infer = "0.19"
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+rand = "0.9"
+base64 = "0.22"
+
+# Common types & errors
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde", "js"] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+url = "2"
+urlencoding = "2"
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = 'z'
+lto = "thin"
+panic = "abort"
+
+[[workspace.metadata.leptos]]
+name = "client-stage-gate-tracker"
+bin-package = "app"
+lib-package = "app"
+site-root = "target/site"
+site-pkg-dir = "pkg"
+tailwind-input-file = "style/globals.css"
+assets-dir = "public"
+site-addr = "0.0.0.0:3000"
+reload-port = 3001
+browserquery = "defaults"
+bin-features = ["ssr"]
+bin-default-features = false
+lib-features = ["hydrate"]
+lib-default-features = false
+lib-profile-release = "wasm-release"

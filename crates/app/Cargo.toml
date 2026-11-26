@@ -1,0 +1,77 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "app"
+path = "src/main.rs"
+required-features = ["ssr"]
+
+[dependencies]
+domain = { path = "../domain" }
+server = { path = "../server", optional = true }
+
+leptos = { workspace = true }
+leptos_router = { workspace = true }
+leptos_meta = { workspace = true }
+leptos-fetch = { workspace = true }
+leptos-use-clipboard = { workspace = true }
+leptos-use-on-click-outside = { workspace = true }
+leptos-use-fn-debounce-throttle = { workspace = true }
+biji-ui = { workspace = true }
+leptos_ui = { workspace = true }
+tw_merge = { workspace = true }
+leptos_icons = { workspace = true }
+icondata = { workspace = true }
+
+chrono = { workspace = true }
+garde = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+urlencoding = { workspace = true }
+console_error_panic_hook = { workspace = true, optional = true }
+wasm-bindgen = { workspace = true }
+wasm-bindgen-futures = { workspace = true }
+web-sys = { workspace = true }
+js-sys = { workspace = true }
+gloo-timers = { workspace = true }
+
+# SSR-only dependencies
+axum = { workspace = true, optional = true }
+axum-extra = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
+leptos_axum = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+tower = { workspace = true, optional = true }
+tower-http = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, optional = true }
+
+[features]
+hydrate = [
+    "leptos/hydrate",
+    "dep:console_error_panic_hook",
+]
+ssr = [
+    "dep:server",
+    "dep:axum",
+    "dep:axum-extra",
+    "dep:http",
+    "dep:leptos_axum",
+    "dep:tokio",
+    "dep:tower",
+    "dep:tower-http",
+    "dep:tracing",
+    "dep:tracing-subscriber",
+    "leptos/ssr",
+    "leptos_meta/ssr",
+    "leptos_router/ssr",
+    "leptos-use-clipboard/ssr",
+    "leptos-use-on-click-outside/ssr",
+    "leptos-use-fn-debounce-throttle/ssr",
+]

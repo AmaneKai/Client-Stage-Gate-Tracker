@@ -5,45 +5,33 @@ on:
     branches: [main]
   pull_request:
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   verify:
     runs-on: ubuntu-latest
-    # Define env variables at job level so Tests, Coverage, and Build all receive them
-    env:
-      NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
-      NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
-      DATABASE_URL: ${{ secrets.DATABASE_URL }}
-      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-      SKIP_ENV_VALIDATION: ${{ secrets.SKIP_ENV_VALIDATION }}
-
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          node-version: 22
-          cache: npm
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
 
-      - name: Install dependencies
-        run: npm ci
+      - uses: Swatinem/rust-cache@v2
 
-      - name: Verify Prisma relation invariants
-        run: node scripts/verify-prisma-relations.mjs
+      - name: Format check
+        run: cargo fmt --all -- --check
 
-      - name: Typecheck
-        run: npm run typecheck
+      - name: Clippy (domain, entity, server)
+        run: cargo clippy -p domain -p entity -p server --all-targets -- -D warnings
 
-      - name: Tests
-        run: npm test
+      - name: Clippy (app SSR)
+        run: cargo clippy -p app --no-default-features --features ssr -- -D warnings
 
-      - name: Coverage
-        run: npm run test:coverage
+      - name: Check WASM hydrate target
+        run: cargo check -p app --lib --no-default-features --features hydrate --target wasm32-unknown-unknown
 
-      - name: Build
-        run: npm run build
-
-      - name: Lint
-        run: npx eslint . --ignore-pattern "src/components/reui/**"
-
-      - name: Dead-code check
-        run: npx knip --include files,dependencies,exports
+      - name: Unit & AuthZ tests
+        run: cargo test -p domain -p server
