@@ -1,6 +1,5 @@
 use crate::config::AppConfig;
 use domain::{AppError, AppResult};
-use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -60,12 +59,6 @@ impl GoTrueError {
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct JwtClaims {
-    sub: String,
-    exp: Option<usize>,
-}
-
 impl SupabaseClient {
     pub fn new(config: Arc<AppConfig>) -> Self {
         let http = Client::builder()
@@ -73,18 +66,6 @@ impl SupabaseClient {
             .build()
             .expect("Failed to build reqwest client");
         Self { http, config }
-    }
-
-    /// Lightweight JWT payload inspection using `jsonwebtoken` (does NOT replace GoTrue verification).
-    pub fn inspect_jwt_subject(access_token: &str) -> Option<(Uuid, Option<usize>)> {
-        let mut validation = Validation::new(Algorithm::HS256);
-        validation.insecure_disable_signature_validation();
-        validation.validate_exp = false;
-        validation.validate_aud = false;
-        let token_data =
-            decode::<JwtClaims>(access_token, &DecodingKey::from_secret(&[]), &validation).ok()?;
-        let id = Uuid::parse_str(&token_data.claims.sub).ok()?;
-        Some((id, token_data.claims.exp))
     }
 
     pub async fn sign_in_with_password(
@@ -129,6 +110,7 @@ impl SupabaseClient {
         password: &str,
         metadata: Value,
         redirect_to: &str,
+        code_challenge: &str,
     ) -> AppResult<SupabaseSignUpResponse> {
         let url = format!(
             "{}/auth/v1/signup?redirect_to={}",
@@ -144,6 +126,8 @@ impl SupabaseClient {
                 "email": email,
                 "password": password,
                 "data": metadata,
+                "code_challenge": code_challenge,
+                "code_challenge_method": "s256",
             }))
             .send()
             .await
@@ -208,14 +192,21 @@ impl SupabaseClient {
             .map_err(|_| AppError::unauthorized())
     }
 
-    pub async fn exchange_code_for_session(&self, code: &str) -> AppResult<SupabaseSession> {
+    pub async fn exchange_code_for_session(
+        &self,
+        code: &str,
+        code_verifier: &str,
+    ) -> AppResult<SupabaseSession> {
         let url = format!("{}/auth/v1/token?grant_type=pkce", self.config.supabase_url);
         let resp = self
             .http
             .post(url)
             .header("apikey", &self.config.supabase_anon_key)
             .header("Content-Type", "application/json")
-            .json(&serde_json::json!({ "auth_code": code }))
+            .json(&serde_json::json!({
+                "auth_code": code,
+                "code_verifier": code_verifier,
+            }))
             .send()
             .await
             .map_err(|_| AppError::unauthorized())?;

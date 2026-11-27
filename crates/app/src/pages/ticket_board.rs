@@ -17,10 +17,10 @@ use crate::ui::{
 };
 use chrono::Utc;
 use domain::{
-    ApiMethod, DeleteTicketMode, HistoryAction, HistoryEventDto, IssueDto, IssueStatus,
+    ApiMethod, CommentDto, DeleteTicketMode, HistoryAction, HistoryEventDto, IssueDto, IssueStatus,
     TagCreateInput, TagDto, TagUpdateInput, TicketAssigneeDto, TicketCreateInput, TicketDto,
-    TicketStatus, TicketUpdateInput, avatar_color, field_validation_errors, get_initials,
-    ticket_code,
+    TicketStatus, TicketUpdateInput, WorkflowContextDto, avatar_color, field_validation_errors,
+    get_initials, ticket_code,
 };
 use garde::Validate;
 use icondata as i;
@@ -156,15 +156,62 @@ pub fn TicketBoardPage() -> impl IntoView {
     let delete_target = RwSignal::new(None::<(TicketDto, usize)>);
     let dragged_ticket_id = RwSignal::new(None::<Uuid>);
     let drag_over_col = RwSignal::new(None::<TicketStatus>);
+    let drag_depths = RwSignal::new(HashMap::<TicketStatus, i32>::new());
     let optimistic_statuses = RwSignal::new(HashMap::<Uuid, TicketStatus>::new());
     let collapsed_subtasks = RwSignal::new(HashSet::<Uuid>::new());
     let lightbox_src = RwSignal::new(None::<String>);
+    let last_ctx = RwSignal::new(None::<WorkflowContextDto>);
 
     Effect::new(move |_| {
-        if let Some(Ok(_)) = ctx_res.get() {
+        if let Some(Ok(ctx)) = ctx_res.get() {
+            last_ctx.set(Some(ctx));
             optimistic_statuses.update(|m| m.clear());
         }
     });
+
+    let all_tickets_memo = Memo::new(move |_| {
+        let Some(ctx) = last_ctx.get() else {
+            return Vec::<TicketDto>::new();
+        };
+        let overrides = optimistic_statuses.get();
+        let now_utc = Utc::now();
+        ctx.tickets
+            .into_iter()
+            .map(|mut t| {
+                if let Some(&st) = overrides.get(&t.ticket_id) {
+                    t.status = st;
+                    match st {
+                        TicketStatus::Finished => {
+                            if t.actual_start_at.is_none() {
+                                t.actual_start_at = Some(now_utc);
+                            }
+                            if t.actual_end_at.is_none() {
+                                t.actual_end_at = Some(now_utc);
+                            }
+                        }
+                        TicketStatus::InProgress => {
+                            if t.actual_start_at.is_none() {
+                                t.actual_start_at = Some(now_utc);
+                            }
+                            t.actual_end_at = None;
+                        }
+                        TicketStatus::Pending => {
+                            t.actual_end_at = None;
+                        }
+                    }
+                }
+                t
+            })
+            .collect()
+    });
+    let members_sig = Signal::derive(move || {
+        last_ctx
+            .get()
+            .map(|c| c.project_members)
+            .unwrap_or_default()
+    });
+    let tags_sig = Signal::derive(move || tags_res.get().unwrap_or_default());
+    let issues_sig = Signal::derive(move || issues_res.get().unwrap_or_default());
 
     let move_ticket_to_status = move |tid: Uuid, next_status: TicketStatus| {
         if read_only() {
@@ -254,7 +301,6 @@ pub fn TicketBoardPage() -> impl IntoView {
                             }
                         }
                         let subtasks_stored = StoredValue::new(subtasks_by_parent);
-                        let all_tickets_stored = StoredValue::new(all_tickets.clone());
                         let members_stored = StoredValue::new(ctx.project_members.clone());
                         let wfid = ctx.workflow_id;
 
@@ -316,6 +362,17 @@ pub fn TicketBoardPage() -> impl IntoView {
                                                         "border-brand-100"
                                                     }
                                                 )
+                                                on:dragenter=move |ev| {
+                                                    if !read_only() {
+                                                        ev.prevent_default();
+                                                        drag_depths.update(|m| {
+                                                            *m.entry(col_status).or_insert(0) += 1;
+                                                        });
+                                                        if drag_over_col.get_untracked() != Some(col_status) {
+                                                            drag_over_col.set(Some(col_status));
+                                                        }
+                                                    }
+                                                }
                                                 on:dragover=move |ev| {
                                                     if !read_only() {
                                                         ev.prevent_default();
@@ -325,12 +382,19 @@ pub fn TicketBoardPage() -> impl IntoView {
                                                     }
                                                 }
                                                 on:dragleave=move |_| {
-                                                    if drag_over_col.get_untracked() == Some(col_status) {
+                                                    let mut remaining = 0;
+                                                    drag_depths.update(|m| {
+                                                        let entry = m.entry(col_status).or_insert(0);
+                                                        *entry = (*entry - 1).max(0);
+                                                        remaining = *entry;
+                                                    });
+                                                    if remaining == 0 && drag_over_col.get_untracked() == Some(col_status) {
                                                         drag_over_col.set(None);
                                                     }
                                                 }
                                                 on:drop=move |ev| {
                                                     ev.prevent_default();
+                                                    drag_depths.update(|m| m.clear());
                                                     drag_over_col.set(None);
                                                     if let Some(tid) = dragged_ticket_id.get_untracked() {
                                                         dragged_ticket_id.set(None);
@@ -378,6 +442,7 @@ pub fn TicketBoardPage() -> impl IntoView {
                                                                         on_drag_end=Callback::new(move |()| {
                                                                             dragged_ticket_id.set(None);
                                                                             drag_over_col.set(None);
+                                                                            drag_depths.update(|m| m.clear());
                                                                         })
                                                                         is_dragging=Signal::derive(move || dragged_ticket_id.get() == Some(tid))
                                                                         on_select=Callback::new(move |id| {
@@ -398,11 +463,8 @@ pub fn TicketBoardPage() -> impl IntoView {
                                                                                         subtasks_expanded=Signal::derive(|| false)
                                                                                         read_only=Signal::derive(read_only)
                                                                                         on_toggle_subtasks=Callback::new(|()| {})
-                                                                                        on_drag_start=Callback::new(move |id| dragged_ticket_id.set(Some(id)))
-                                                                                        on_drag_end=Callback::new(move |()| {
-                                                                                            dragged_ticket_id.set(None);
-                                                                                            drag_over_col.set(None);
-                                                                                        })
+                                                                                        on_drag_start=Callback::new(|_| {})
+                                                                                        on_drag_end=Callback::new(|()| {})
                                                                                         is_dragging=Signal::derive(move || dragged_ticket_id.get() == Some(st_id))
                                                                                         on_select=Callback::new(move |id| {
                                                                                             strip_ticket_query();
@@ -429,49 +491,38 @@ pub fn TicketBoardPage() -> impl IntoView {
                                     open=Signal::derive(move || create_open.get())
                                     workflow_id=wfid
                                     members=members_stored.get_value()
-                                    tags=Signal::derive(move || tags_res.get().unwrap_or_default())
-                                    issues=Signal::derive(move || issues_res.get().unwrap_or_default())
+                                    tags=tags_sig
+                                    issues=issues_sig
                                     on_close=Callback::new(move |()| create_open.set(false))
                                     on_created=Callback::new(move |()| {
                                         create_open.set(false);
                                         reload.update(|n| *n += 1);
                                     })
                                 />
-
-                                // Slide-over Ticket Editor Drawer (w-160)
-                                {move || {
-                                    let sel_id = editing_ticket_id.get()?;
-                                    let ticket = all_tickets_stored
-                                        .with_value(|all| all.iter().find(|t| t.ticket_id == sel_id).cloned())?;
-                                    let parent_name = ticket.parent_id.and_then(|pid| {
-                                        all_tickets_stored.with_value(|all| {
-                                            all.iter().find(|t| t.ticket_id == pid).map(|p| p.name.clone())
-                                        })
-                                    });
-                                    Some(view! {
-                                        <TicketEditorDrawer
-                                            ticket=ticket
-                                            parent_name=parent_name
-                                            all_tickets=all_tickets_stored.get_value()
-                                            members=members_stored.get_value()
-                                            tags=tags_res.get().unwrap_or_default()
-                                            issues=issues_res.get().unwrap_or_default()
-                                            read_only=read_only()
-                                            lightbox_src=lightbox_src
-                                            on_close=Callback::new(move |()| {
-                                                editing_ticket_id.set(None);
-                                                strip_ticket_query();
-                                            })
-                                            on_open_ticket=Callback::new(move |id| editing_ticket_id.set(Some(id)))
-                                            on_saved=Callback::new(move |()| reload.update(|n| *n += 1))
-                                        />
-                                    })
-                                }}
                             </div>
                         }.into_any()
                     }
                 }}
             </Transition>
+
+            // Slide-over Ticket Editor Drawer (kept outside Transition so saves don't remount it)
+            <Show when=move || editing_ticket_id.get().is_some()>
+                <TicketEditorDrawer
+                    ticket_id=Signal::derive(move || editing_ticket_id.get())
+                    all_tickets=Signal::derive(move || all_tickets_memo.get())
+                    members=members_sig
+                    tags=tags_sig
+                    issues=issues_sig
+                    read_only=Signal::derive(read_only)
+                    lightbox_src=lightbox_src
+                    on_close=Callback::new(move |()| {
+                        editing_ticket_id.set(None);
+                        strip_ticket_query();
+                    })
+                    on_open_ticket=Callback::new(move |id| editing_ticket_id.set(Some(id)))
+                    on_saved=Callback::new(move |()| reload.update(|n| *n += 1))
+                />
+            </Show>
 
             // Delete Ticket Modal (Cascade vs Promote when subtasks exist)
             <Modal
@@ -587,25 +638,45 @@ fn KanbanTicketCard(
     } else {
         ticket_code(ticket.ticket_id)
     };
+    let (sub_status_label, sub_status_variant) = match ticket.status {
+        TicketStatus::Finished => ("Done", BadgeVariant::Success),
+        TicketStatus::InProgress => ("In Progress", BadgeVariant::Warning),
+        TicketStatus::Pending => ("Pending", BadgeVariant::Muted),
+    };
     let tid = ticket.ticket_id;
     let t_del = StoredValue::new(ticket.clone());
 
     view! {
         <div
-            draggable=move || (!read_only.get()).to_string()
+            draggable=move || (!read_only.get() && !is_subtask).to_string()
             class=move || cn(
                 "group relative flex overflow-hidden rounded-lg border border-border bg-neutral-surface shadow-xs hover:border-brand-300 hover:shadow-sm transition-all duration-150 cursor-pointer",
                 if is_dragging.get() { "opacity-45 scale-[0.98] ring-2 ring-brand-300" } else { "" }
             )
-            on:dragstart=move |_| on_drag_start.run(tid)
-            on:dragend=move |_| on_drag_end.run(())
+            on:dragstart=move |ev| {
+                if is_subtask || read_only.get_untracked() {
+                    ev.prevent_default();
+                    return;
+                }
+                on_drag_start.run(tid);
+            }
+            on:dragend=move |_| {
+                if !is_subtask {
+                    on_drag_end.run(());
+                }
+            }
             on:click=move |_| on_select.run(tid)
         >
             <div class=format!("w-1 shrink-0 {stripe_cls}")></div>
             <div class="flex-1 p-3.5 space-y-2.5 min-w-0">
                 <div class="flex items-center justify-between gap-2">
-                    <div class="flex items-center gap-1.5">
+                    <div class="flex items-center gap-1.5 flex-wrap">
                         <span class="font-mono text-[10px] font-semibold text-muted-foreground">{code}</span>
+                        {is_subtask.then(|| view! {
+                            <Badge variant=sub_status_variant size=BadgeSize::Sm class="rounded px-1.5 text-[9px] font-semibold">
+                                {sub_status_label}
+                            </Badge>
+                        })}
                         {is_overdue.then(|| view! {
                             <Badge variant=BadgeVariant::Destructive size=BadgeSize::Sm class="rounded px-1.5 text-[9px] font-bold uppercase">"OVERDUE"</Badge>
                         })}
@@ -727,6 +798,7 @@ fn CreateTicketModal(
         });
         files.set(vec![]);
     };
+    on_cleanup(clear_files);
 
     Effect::new(move |_| {
         if open.get() {
@@ -1024,6 +1096,7 @@ fn CreateTicketModal(
                                                     }
                                                 }
                                             }
+                                            inp.set_value("");
                                         }
                                     }
                                     #[cfg(not(target_arch = "wasm32"))]
@@ -1060,101 +1133,155 @@ fn CreateTicketModal(
     }
 }
 
-/// Right slide-over `w-160` TicketEditor drawer (Bug Fix #5: enforces read_only on all inputs + allows clearing plan_start_at).
+/// Right slide-over `w-160` TicketEditor drawer (reactive signals so saves do not remount it).
 #[component]
 fn TicketEditorDrawer(
-    ticket: TicketDto,
-    parent_name: Option<String>,
-    all_tickets: Vec<TicketDto>,
-    members: Vec<TicketAssigneeDto>,
-    tags: Vec<TagDto>,
-    issues: Vec<IssueDto>,
-    read_only: bool,
+    ticket_id: Signal<Option<Uuid>>,
+    all_tickets: Signal<Vec<TicketDto>>,
+    members: Signal<Vec<TicketAssigneeDto>>,
+    tags: Signal<Vec<TagDto>>,
+    issues: Signal<Vec<IssueDto>>,
+    read_only: Signal<bool>,
     lightbox_src: RwSignal<Option<String>>,
     on_close: Callback<()>,
     on_open_ticket: Callback<Uuid>,
     on_saved: Callback<()>,
 ) -> impl IntoView {
     let toast = use_toast();
-    let tid = ticket.ticket_id;
-    let is_subtask = ticket.parent_id.is_some();
-    let initial_status = ticket.status;
-    let ro = Signal::derive(move || read_only);
     let always_disabled = Signal::derive(|| true);
 
-    let name = RwSignal::new(ticket.name.clone());
-    let status_str = RwSignal::new(ticket.status.as_str().to_string());
-    let desc = RwSignal::new(ticket.description.clone().unwrap_or_default());
-    let assignee_ids = RwSignal::new(
-        ticket
-            .assignees
-            .iter()
-            .map(|a| a.profile_id)
-            .collect::<HashSet<_>>(),
-    );
-    let watcher_id = RwSignal::new(
-        ticket
-            .watcher_id
-            .map(|id| id.to_string())
-            .unwrap_or_default(),
-    );
-    let tag_ids = RwSignal::new(ticket.tags.iter().map(|t| t.tag_id).collect::<HashSet<_>>());
-    let plan_start = RwSignal::new(to_datetime_local_input(ticket.plan_start_at));
-    let plan_end = RwSignal::new(to_datetime_local_input(Some(ticket.plan_end_at)));
-    let actual_start_display = RwSignal::new(
-        ticket
-            .actual_start_at
-            .map(format_datetime_readable)
-            .unwrap_or_else(|| "Not started yet".into()),
-    );
-    let actual_end_display = RwSignal::new(
-        ticket
-            .actual_end_at
-            .map(format_datetime_readable)
-            .unwrap_or_else(|| "Not finished yet".into()),
-    );
-    let api_method = RwSignal::new(
-        ticket
-            .api_method
-            .map(|m| m.as_str().to_string())
-            .unwrap_or_else(|| "GET".to_string()),
-    );
-    let api_route = RwSignal::new(ticket.api_route.clone().unwrap_or_default());
-    let issue_id = RwSignal::new(ticket.issue_id.map(|id| id.to_string()).unwrap_or_default());
+    let current_ticket = Memo::new(move |_| {
+        let id = ticket_id.get()?;
+        all_tickets.get().into_iter().find(|t| t.ticket_id == id)
+    });
+
+    let name = RwSignal::new(String::new());
+    let status_str = RwSignal::new(TicketStatus::Pending.as_str().to_string());
+    let desc = RwSignal::new(String::new());
+    let assignee_ids = RwSignal::new(HashSet::<Uuid>::new());
+    let watcher_id = RwSignal::new(String::new());
+    let tag_ids = RwSignal::new(HashSet::<Uuid>::new());
+    let plan_start = RwSignal::new(String::new());
+    let plan_end = RwSignal::new(String::new());
+    let actual_start_display = RwSignal::new("Not started yet".to_string());
+    let actual_end_display = RwSignal::new("Not finished yet".to_string());
+    let api_method = RwSignal::new("GET".to_string());
+    let api_route = RwSignal::new(String::new());
+    let issue_id = RwSignal::new(String::new());
     let saving = RwSignal::new(false);
 
     let act_reload = RwSignal::new(0u32);
     let activity_res = Resource::new(
-        move || (tid, act_reload.get()),
-        |(id, _)| async move { get_ticket_activity_fn(id).await },
+        move || (ticket_id.get(), act_reload.get()),
+        |(maybe_id, _)| async move {
+            match maybe_id {
+                Some(id) => get_ticket_activity_fn(id).await,
+                None => Err(ServerFnError::new("No ticket selected")),
+            }
+        },
     );
 
     let act_tab = RwSignal::new("all");
     let comment_text = RwSignal::new(String::new());
-    let comment_files = RwSignal::new_local(Vec::<web_sys::File>::new());
+    let comment_files = RwSignal::new_local(Vec::<(web_sys::File, String, Option<String>)>::new());
     let posting_comment = RwSignal::new(false);
+
+    let clear_comment_files = move || {
+        comment_files.with_untracked(|list| {
+            for (_, _, u) in list {
+                if let Some(url) = u {
+                    revoke_object_url(url);
+                }
+            }
+        });
+        comment_files.set(vec![]);
+    };
+    on_cleanup(clear_comment_files);
 
     // Subtask picker modal
     let subtask_picker_open = RwSignal::new(false);
     let subtask_search = RwSignal::new(String::new());
 
-    let tags_stored = StoredValue::new(tags);
-    let members_stored = StoredValue::new(members);
-    let issues_stored = StoredValue::new(issues);
-    let all_tickets_stored = StoredValue::new(all_tickets);
+    // Close drawer on Escape when no nested modal/lightbox is open
+    let _esc = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() == "Escape"
+            && !subtask_picker_open.get_untracked()
+            && lightbox_src.get_untracked().is_none()
+        {
+            on_close.run(());
+        }
+    });
+
+    // Sync editable fields only when opening a different ticket; always refresh server-computed timestamps
+    let synced_ticket_id = RwSignal::new(None::<Uuid>);
+    Effect::new(move |_| {
+        let Some(ticket) = current_ticket.get() else {
+            return;
+        };
+        actual_start_display.set(
+            ticket
+                .actual_start_at
+                .map(format_datetime_readable)
+                .unwrap_or_else(|| "Not started yet".into()),
+        );
+        actual_end_display.set(
+            ticket
+                .actual_end_at
+                .map(format_datetime_readable)
+                .unwrap_or_else(|| "Not finished yet".into()),
+        );
+
+        let prev_id = synced_ticket_id.get_untracked();
+        if prev_id != Some(ticket.ticket_id) {
+            name.set(ticket.name.clone());
+            status_str.set(ticket.status.as_str().to_string());
+            desc.set(ticket.description.clone().unwrap_or_default());
+            assignee_ids.set(
+                ticket
+                    .assignees
+                    .iter()
+                    .map(|a| a.profile_id)
+                    .collect::<HashSet<_>>(),
+            );
+            watcher_id.set(
+                ticket
+                    .watcher_id
+                    .map(|id| id.to_string())
+                    .unwrap_or_default(),
+            );
+            tag_ids.set(ticket.tags.iter().map(|t| t.tag_id).collect::<HashSet<_>>());
+            plan_start.set(to_datetime_local_input(ticket.plan_start_at));
+            plan_end.set(to_datetime_local_input(Some(ticket.plan_end_at)));
+            api_method.set(
+                ticket
+                    .api_method
+                    .map(|m| m.as_str().to_string())
+                    .unwrap_or_else(|| "GET".to_string()),
+            );
+            api_route.set(ticket.api_route.clone().unwrap_or_default());
+            issue_id.set(ticket.issue_id.map(|id| id.to_string()).unwrap_or_default());
+            if prev_id.is_some() {
+                comment_text.set(String::new());
+                clear_comment_files();
+            }
+            synced_ticket_id.set(Some(ticket.ticket_id));
+        }
+    });
 
     let has_api_tag = move || {
         let sel = tag_ids.get();
-        tags_stored.with_value(|list| {
-            list.iter()
-                .any(|t| sel.contains(&t.tag_id) && t.name.eq_ignore_ascii_case("api"))
-        })
+        tags.get()
+            .iter()
+            .any(|t| sel.contains(&t.tag_id) && t.name.eq_ignore_ascii_case("api"))
     };
 
     let on_save = move |_| {
-        if read_only {
+        if read_only.get_untracked() {
             return;
         }
+        let Some(ticket) = current_ticket.get_untracked() else {
+            return;
+        };
         let Some(pe) = from_datetime_local_input(&plan_end.get_untracked()) else {
             toast.error("Save Failed", "Plan End Date is required");
             return;
@@ -1163,13 +1290,13 @@ fn TicketEditorDrawer(
         let is_api = has_api_tag();
 
         let input = TicketUpdateInput {
-            ticket_id: tid,
+            ticket_id: ticket.ticket_id,
             name: name.get_untracked(),
             description: Some(desc.get_untracked()),
             status: status_str
                 .get_untracked()
                 .parse::<TicketStatus>()
-                .unwrap_or(initial_status),
+                .unwrap_or(ticket.status),
             assignee_ids: assignee_ids.get_untracked().into_iter().collect(),
             watcher_id: Uuid::parse_str(&watcher_id.get_untracked()).ok(),
             tag_ids: tag_ids.get_untracked().into_iter().collect(),
@@ -1210,8 +1337,15 @@ fn TicketEditorDrawer(
     };
 
     let post_comment = move || {
+        let Some(tid) = ticket_id.get_untracked() else {
+            return;
+        };
         let text = comment_text.get_untracked();
-        let files = comment_files.get_untracked();
+        let files: Vec<web_sys::File> = comment_files
+            .get_untracked()
+            .into_iter()
+            .map(|(f, _, _)| f)
+            .collect();
         if text.trim().is_empty() {
             toast.warning("Comment Required", "Add some text to go with your image.");
             return;
@@ -1234,7 +1368,7 @@ fn TicketEditorDrawer(
             match create_ticket_comment_fn(tid, text, image_urls).await {
                 Ok(_) => {
                     comment_text.set(String::new());
-                    comment_files.set(vec![]);
+                    clear_comment_files();
                     act_reload.update(|n| *n += 1);
                 }
                 Err(e) => toast.error("Comment Failed", e.to_string()),
@@ -1243,17 +1377,27 @@ fn TicketEditorDrawer(
         });
     };
 
-    let subtasks: Vec<TicketDto> = all_tickets_stored.with_value(|list| {
-        list.iter()
+    let subtasks_memo = Memo::new(move |_| {
+        let Some(tid) = ticket_id.get() else {
+            return Vec::<TicketDto>::new();
+        };
+        all_tickets
+            .get()
+            .into_iter()
             .filter(|t| t.parent_id == Some(tid))
-            .cloned()
             .collect()
     });
-    let sub_done = subtasks
-        .iter()
-        .filter(|s| s.status == TicketStatus::Finished)
-        .count();
-    let sub_total = subtasks.len();
+
+    let parent_name_memo = Memo::new(move |_| {
+        let pid = current_ticket.get()?.parent_id?;
+        all_tickets
+            .get()
+            .into_iter()
+            .find(|t| t.ticket_id == pid)
+            .map(|p| p.name)
+    });
+
+    let is_subtask = move || current_ticket.get().is_some_and(|t| t.parent_id.is_some());
 
     view! {
         <div
@@ -1268,9 +1412,15 @@ fn TicketEditorDrawer(
                 <div class="flex items-center justify-between border-b border-border px-6 py-4">
                     <div>
                         <span class="font-mono text-xs font-semibold text-brand-600">
-                            {if is_subtask { "Subtask".to_string() } else { ticket_code(tid) }}
+                            {move || {
+                                if is_subtask() {
+                                    "Subtask".to_string()
+                                } else {
+                                    ticket_id.get().map(ticket_code).unwrap_or_default()
+                                }
+                            }}
                         </span>
-                        {parent_name.map(|pn| view! {
+                        {move || parent_name_memo.get().map(|pn| view! {
                             <p class="text-xs text-muted-foreground">{format!("Parent: {pn}")}</p>
                         })}
                     </div>
@@ -1292,7 +1442,7 @@ fn TicketEditorDrawer(
                     <div class="space-y-3">
                         <Input
                             value=name
-                            disabled=ro
+                            disabled=read_only
                             placeholder="Ticket title..."
                             class="text-base font-semibold disabled:bg-muted/40"
                             attr:maxlength="50"
@@ -1300,7 +1450,7 @@ fn TicketEditorDrawer(
                         <div class="flex flex-wrap items-center gap-3">
                             <SelectNative
                                 value=status_str
-                                disabled=ro
+                                disabled=read_only
                                 class="h-8 w-auto py-1 text-xs font-medium"
                             >
                                 <option value="PENDING">"Pending"</option>
@@ -1314,19 +1464,19 @@ fn TicketEditorDrawer(
                     <div>
                         <p class="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-2">"TAGS"</p>
                         <div class="flex flex-wrap gap-1.5">
-                            {tags_stored.get_value().into_iter().map(|tag| {
+                            {move || tags.get().into_iter().map(|tag| {
                                 let t_id = tag.tag_id;
                                 let selected = move || tag_ids.get().contains(&t_id);
                                 view! {
                                     <button
                                         type="button"
-                                        disabled=read_only
+                                        disabled=move || read_only.get()
                                         class=move || format!(
                                             "rounded-full border px-2.5 py-0.5 text-xs font-medium transition-all disabled:cursor-default {}",
                                             if selected() { "border-brand-600 bg-brand-50 text-brand-600" } else { "border-input text-muted-foreground" }
                                         )
                                         on:click=move |_| {
-                                            if !read_only {
+                                            if !read_only.get_untracked() {
                                                 tag_ids.update(|s| { if !s.remove(&t_id) { s.insert(t_id); } });
                                             }
                                         }
@@ -1343,16 +1493,16 @@ fn TicketEditorDrawer(
                         <div>
                             <p class="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">"ASSIGNED TO"</p>
                             <div class="max-h-28 overflow-y-auto rounded-md border border-input p-2 space-y-1">
-                                {members_stored.get_value().into_iter().map(|m| {
+                                {move || members.get().into_iter().map(|m| {
                                     let pid = m.profile_id;
                                     view! {
                                         <label class="flex items-center gap-2 text-xs">
                                             <input
                                                 type="checkbox"
-                                                disabled=read_only
+                                                disabled=move || read_only.get()
                                                 prop:checked=move || assignee_ids.get().contains(&pid)
                                                 on:change=move |_| {
-                                                    if !read_only {
+                                                    if !read_only.get_untracked() {
                                                         assignee_ids.update(|s| { if !s.remove(&pid) { s.insert(pid); } });
                                                     }
                                                 }
@@ -1365,9 +1515,9 @@ fn TicketEditorDrawer(
                         </div>
                         <div>
                             <p class="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">"WATCHER"</p>
-                            <SelectNative value=watcher_id disabled=ro class="text-xs">
+                            <SelectNative value=watcher_id disabled=read_only class="text-xs">
                                 <option value="">"None"</option>
-                                {members_stored.get_value().into_iter().map(|m| view! {
+                                {move || members.get().into_iter().map(|m| view! {
                                     <option value=m.profile_id.to_string()>{m.full_name()}</option>
                                 }).collect_view()}
                             </SelectNative>
@@ -1379,7 +1529,7 @@ fn TicketEditorDrawer(
                         <div class="rounded-md border border-brand-100 bg-brand-10 p-3.5 space-y-2">
                             <p class="text-[11px] font-semibold uppercase tracking-wider text-brand-600">"API DETAILS"</p>
                             <div class="grid grid-cols-3 gap-2">
-                                <SelectNative value=api_method disabled=ro class="py-1.5 text-xs font-mono">
+                                <SelectNative value=api_method disabled=read_only class="py-1.5 text-xs font-mono">
                                     <option value="GET">"GET"</option>
                                     <option value="POST">"POST"</option>
                                     <option value="PUT">"PUT"</option>
@@ -1387,7 +1537,7 @@ fn TicketEditorDrawer(
                                 </SelectNative>
                                 <Input
                                     value=api_route
-                                    disabled=ro
+                                    disabled=read_only
                                     placeholder="/api/v1/resource"
                                     class="col-span-2 py-1.5 text-xs font-mono"
                                 />
@@ -1402,7 +1552,7 @@ fn TicketEditorDrawer(
                             <div>
                                 <div class="flex items-center justify-between mb-1">
                                     <Label class="mb-0 text-[11px] text-muted-foreground">"PLANNED START"</Label>
-                                    {(!read_only).then(|| view! {
+                                    <Show when=move || !read_only.get()>
                                         <Button
                                             variant=ButtonVariant::Link
                                             size=ButtonSize::Sm
@@ -1410,12 +1560,12 @@ fn TicketEditorDrawer(
                                             attr:r#type="button"
                                             on:click=move |_| plan_start.set(String::new())
                                         >"Clear"</Button>
-                                    })}
+                                    </Show>
                                 </div>
                                 <Input
                                     value=plan_start
                                     r#type="datetime-local"
-                                    disabled=ro
+                                    disabled=read_only
                                     class="px-2.5 py-1.5 text-xs"
                                 />
                             </div>
@@ -1424,7 +1574,7 @@ fn TicketEditorDrawer(
                                 <Input
                                     value=plan_end
                                     r#type="datetime-local"
-                                    disabled=ro
+                                    disabled=read_only
                                     class="px-2.5 py-1.5 text-xs"
                                 />
                             </div>
@@ -1448,13 +1598,16 @@ fn TicketEditorDrawer(
 
                         <div>
                             <Label class="text-[11px] text-muted-foreground">"LINKED ISSUE"</Label>
-                            <SelectNative value=issue_id disabled=ro class="text-xs">
+                            <SelectNative value=issue_id disabled=read_only class="text-xs">
                                 <option value="">"Link an issue..."</option>
-                                {issues_stored.get_value().into_iter().filter(|x| {
-                                    x.status == IssueStatus::Unlinked || Some(x.issue_id) == ticket.issue_id
-                                }).map(|x| view! {
-                                    <option value=x.issue_id.to_string()>{x.name}</option>
-                                }).collect_view()}
+                                {move || {
+                                    let current_issue_id = current_ticket.get().and_then(|t| t.issue_id);
+                                    issues.get().into_iter().filter(move |x| {
+                                        x.status == IssueStatus::Unlinked || Some(x.issue_id) == current_issue_id
+                                    }).map(|x| view! {
+                                        <option value=x.issue_id.to_string()>{x.name}</option>
+                                    }).collect_view()
+                                }}
                             </SelectNative>
                         </div>
                     </div>
@@ -1465,7 +1618,7 @@ fn TicketEditorDrawer(
                         <Textarea
                             value=desc
                             rows=4
-                            disabled=ro
+                            disabled=read_only
                             placeholder="Add a description..."
                             class="disabled:bg-muted/40"
                             attr:maxlength="360"
@@ -1473,62 +1626,75 @@ fn TicketEditorDrawer(
                     </div>
 
                     // Subtasks (hidden when viewing a subtask)
-                    {(!is_subtask).then(|| view! {
+                    <Show when=move || !is_subtask()>
                         <div class="space-y-2.5">
                             <div class="flex items-center justify-between">
                                 <p class="text-xs font-semibold text-foreground">"Subtasks"</p>
-                                <span class="text-xs text-muted-foreground">{format!("{sub_done} of {sub_total} complete")}</span>
+                                <span class="text-xs text-muted-foreground">
+                                    {move || {
+                                        let subs = subtasks_memo.get();
+                                        let done = subs.iter().filter(|s| s.status == TicketStatus::Finished).count();
+                                        format!("{done} of {} complete", subs.len())
+                                    }}
+                                </span>
                             </div>
                             <Progress
                                 class="h-1.5"
-                                value=Signal::derive(move || (sub_done * 100).checked_div(sub_total).unwrap_or(0) as f64)
+                                value=Signal::derive(move || {
+                                    let subs = subtasks_memo.get();
+                                    let done = subs.iter().filter(|s| s.status == TicketStatus::Finished).count();
+                                    (done * 100).checked_div(subs.len()).unwrap_or(0) as f64
+                                })
                             />
-                            {if subtasks.is_empty() {
-                                view! { <p class="text-xs text-muted-foreground">"No subtasks yet."</p> }.into_any()
-                            } else {
-                                subtasks.into_iter().map(|s| {
-                                    let sid = s.ticket_id;
-                                    let (s_lbl, s_var) = match s.status {
-                                        TicketStatus::Finished => ("Done", BadgeVariant::Success),
-                                        TicketStatus::InProgress => ("In Progress", BadgeVariant::Warning),
-                                        TicketStatus::Pending => ("Pending", BadgeVariant::Muted),
-                                    };
-                                    view! {
-                                        <div class="flex items-center justify-between rounded-md border border-border px-3 py-2 text-xs">
-                                            <button
-                                                type="button"
-                                                class="font-medium text-foreground hover:text-brand-600 cursor-pointer text-left truncate"
-                                                on:click=move |_| on_open_ticket.run(sid)
-                                            >
-                                                {s.name}
-                                            </button>
-                                            <div class="flex items-center gap-2">
-                                                <Badge variant=s_var size=BadgeSize::Sm>{s_lbl}</Badge>
-                                                {(!read_only).then(|| view! {
-                                                    <Button
-                                                        variant=ButtonVariant::Ghost
-                                                        size=ButtonSize::IconXs
-                                                        class="text-muted-foreground hover:text-destructive"
-                                                        attr:r#type="button"
-                                                        attr:aria-label="Remove subtask"
-                                                        on:click=move |_| {
-                                                            leptos::task::spawn_local(async move {
-                                                                match update_ticket_parent_fn(sid, None).await {
-                                                                    Ok(()) => on_saved.run(()),
-                                                                    Err(e) => toast.error("Remove Subtask Failed", e.to_string()),
-                                                                }
-                                                            });
-                                                        }
-                                                    >
-                                                        <Icon icon=i::LuX width="13" height="13" />
-                                                    </Button>
-                                                })}
+                            {move || {
+                                let subs = subtasks_memo.get();
+                                if subs.is_empty() {
+                                    view! { <p class="text-xs text-muted-foreground">"No subtasks yet."</p> }.into_any()
+                                } else {
+                                    subs.into_iter().map(|s| {
+                                        let sid = s.ticket_id;
+                                        let (s_lbl, s_var) = match s.status {
+                                            TicketStatus::Finished => ("Done", BadgeVariant::Success),
+                                            TicketStatus::InProgress => ("In Progress", BadgeVariant::Warning),
+                                            TicketStatus::Pending => ("Pending", BadgeVariant::Muted),
+                                        };
+                                        view! {
+                                            <div class="flex items-center justify-between rounded-md border border-border px-3 py-2 text-xs">
+                                                <button
+                                                    type="button"
+                                                    class="font-medium text-foreground hover:text-brand-600 cursor-pointer text-left truncate"
+                                                    on:click=move |_| on_open_ticket.run(sid)
+                                                >
+                                                    {s.name}
+                                                </button>
+                                                <div class="flex items-center gap-2">
+                                                    <Badge variant=s_var size=BadgeSize::Sm>{s_lbl}</Badge>
+                                                    <Show when=move || !read_only.get()>
+                                                        <Button
+                                                            variant=ButtonVariant::Ghost
+                                                            size=ButtonSize::IconXs
+                                                            class="text-muted-foreground hover:text-destructive"
+                                                            attr:r#type="button"
+                                                            attr:aria-label="Remove subtask"
+                                                            on:click=move |_| {
+                                                                leptos::task::spawn_local(async move {
+                                                                    match update_ticket_parent_fn(sid, None).await {
+                                                                        Ok(()) => on_saved.run(()),
+                                                                        Err(e) => toast.error("Remove Subtask Failed", e.to_string()),
+                                                                    }
+                                                                });
+                                                            }
+                                                        >
+                                                            <Icon icon=i::LuX width="13" height="13" />
+                                                        </Button>
+                                                    </Show>
+                                                </div>
                                             </div>
-                                        </div>
-                                    }
-                                }).collect_view().into_any()
+                                        }
+                                    }).collect_view().into_any()
+                                }
                             }}
-                            {(!read_only).then(|| view! {
+                            <Show when=move || !read_only.get()>
                                 <Button
                                     variant=ButtonVariant::Link
                                     size=ButtonSize::Sm
@@ -1542,9 +1708,9 @@ fn TicketEditorDrawer(
                                     <Icon icon=i::LuPlus width="13" height="13" />
                                     <span>"Add subtask"</span>
                                 </Button>
-                            })}
+                            </Show>
                         </div>
-                    })}
+                    </Show>
 
                     // Attachments & Activity (ALL | COMMENTS | HISTORY)
                     <Suspense fallback=|| view! { <p class="text-xs text-muted-foreground">"Loading activity…"</p> }>
@@ -1613,6 +1779,38 @@ fn TicketEditorDrawer(
                                                     }
                                                 }
                                             />
+                                            {move || {
+                                                let list = comment_files.get();
+                                                (!list.is_empty()).then(|| view! {
+                                                    <div class="flex flex-wrap gap-1.5">
+                                                        {list.into_iter().enumerate().map(|(idx, (_, fname, preview))| view! {
+                                                            <div class="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-1 text-[11px]">
+                                                                {preview.map(|u| view! {
+                                                                    <img src=u alt=fname.clone() class="h-5 w-5 rounded object-cover" />
+                                                                })}
+                                                                <span class="max-w-32 truncate text-foreground">{fname}</span>
+                                                                <button
+                                                                    type="button"
+                                                                    aria-label="Remove attached image"
+                                                                    class="text-muted-foreground hover:text-destructive cursor-pointer"
+                                                                    on:click=move |_| {
+                                                                        comment_files.update(|items| {
+                                                                            if idx < items.len() {
+                                                                                let (_, _, u) = items.remove(idx);
+                                                                                if let Some(url) = u {
+                                                                                    revoke_object_url(&url);
+                                                                                }
+                                                                            }
+                                                                        });
+                                                                    }
+                                                                >
+                                                                    <Icon icon=i::LuX width="11" height="11" />
+                                                                </button>
+                                                            </div>
+                                                        }).collect_view()}
+                                                    </div>
+                                                })
+                                            }}
                                             <div class="flex items-center justify-between">
                                                 <label class="inline-flex items-center gap-1 rounded border border-input px-2 py-1 text-[11px] text-muted-foreground hover:bg-muted cursor-pointer">
                                                     <Icon icon=i::LuImage width="12" height="12" />
@@ -1632,10 +1830,17 @@ fn TicketEditorDrawer(
                                                                     if let Some(fl) = inp.files() {
                                                                         for idx in 0..fl.length() {
                                                                             if let Some(f) = fl.get(idx) {
-                                                                                comment_files.update(|l| l.push(f));
+                                                                                if f.size() > crate::ui::MAX_IMAGE_BYTES {
+                                                                                    toast.error("File Too Large", format!("\"{}\" must be under 5MB.", f.name()));
+                                                                                    continue;
+                                                                                }
+                                                                                let fname = f.name();
+                                                                                let u = create_file_object_url(&f);
+                                                                                comment_files.update(|l| l.push((f, fname, u)));
                                                                             }
                                                                         }
                                                                     }
+                                                                    inp.set_value("");
                                                                 }
                                                             }
                                                             #[cfg(not(target_arch = "wasm32"))]
@@ -1655,50 +1860,41 @@ fn TicketEditorDrawer(
                                             </div>
                                         </div>
 
-                                        // Feed
+                                        // Feed (ALL tab merges comments and history chronologically)
                                         <div class="space-y-2.5">
-                                            {(act_tab.get() == "all" || act_tab.get() == "comments").then(|| {
-                                                act.comments.iter().map(|c| view! {
-                                                    <div class="rounded-md bg-muted/40 p-3 space-y-1">
-                                                        <div class="flex justify-between text-[11px]">
-                                                            <span class="font-semibold text-foreground">{c.author_name.clone()}</span>
-                                                            <span class="text-muted-foreground">{format_datetime_readable(c.creation_date)}</span>
-                                                        </div>
-                                                        <p class="text-xs text-foreground whitespace-pre-wrap">{c.description.clone()}</p>
-                                                        {(!c.images.is_empty()).then(|| view! {
-                                                            <div class="flex flex-wrap gap-1.5 pt-1">
-                                                                {c.images.iter().map(|img| {
-                                                                    let s = img.image_src.clone();
-                                                                    let sc = s.clone();
-                                                                    view! {
-                                                                        <img src=s alt="Comment image" class="h-12 w-12 rounded object-cover cursor-pointer" on:click=move |_| lightbox_src.set(Some(sc.clone())) />
-                                                                    }
-                                                                }).collect_view()}
-                                                            </div>
-                                                        })}
-                                                    </div>
-                                                }).collect_view()
-                                            })}
-                                            {(act_tab.get() == "all" || act_tab.get() == "history").then(|| {
-                                                act.history.iter().map(|h| {
-                                                    let sentence = format_history_sentence(h);
-                                                    view! {
-                                                        <div class="flex items-start gap-2.5 text-xs text-muted-foreground">
-                                                            <span class="mt-0.5 rounded-full bg-brand-50 p-1 text-brand-600">
-                                                                <Icon icon=i::LuHistory width="11" height="11" />
-                                                            </span>
-                                                            <div>
-                                                                <p>
-                                                                    <span class="font-medium text-foreground">{h.performer_name.clone()}</span>
-                                                                    " "
-                                                                    {sentence}
-                                                                </p>
-                                                                <p class="text-[10px]">{format_datetime_readable(h.performed_at)}</p>
-                                                            </div>
-                                                        </div>
-                                                    }
-                                                }).collect_view()
-                                            })}
+                                            {match act_tab.get() {
+                                                "comments" => act
+                                                    .comments
+                                                    .iter()
+                                                    .map(|c| render_comment_card(c, lightbox_src))
+                                                    .collect_view()
+                                                    .into_any(),
+                                                "history" => act
+                                                    .history
+                                                    .iter()
+                                                    .map(render_history_row)
+                                                    .collect_view()
+                                                    .into_any(),
+                                                _ => {
+                                                    let mut entries: Vec<TimelineEntry<'_>> =
+                                                        Vec::with_capacity(act.comments.len() + act.history.len());
+                                                    entries.extend(act.comments.iter().map(TimelineEntry::Comment));
+                                                    entries.extend(act.history.iter().map(TimelineEntry::History));
+                                                    entries.sort_by_key(TimelineEntry::timestamp);
+                                                    entries
+                                                        .into_iter()
+                                                        .map(|entry| match entry {
+                                                            TimelineEntry::Comment(c) => {
+                                                                render_comment_card(c, lightbox_src).into_any()
+                                                            }
+                                                            TimelineEntry::History(h) => {
+                                                                render_history_row(h).into_any()
+                                                            }
+                                                        })
+                                                        .collect_view()
+                                                        .into_any()
+                                                }
+                                            }}
                                         </div>
                                     </div>
                                 </div>
@@ -1710,7 +1906,7 @@ fn TicketEditorDrawer(
                 // Footer
                 <DialogFooter class="mt-0 border-t border-border px-6 py-4">
                     <Button variant=ButtonVariant::Outline attr:r#type="button" on:click=move |_| on_close.run(())>"Cancel"</Button>
-                    {(!read_only).then(|| view! {
+                    <Show when=move || !read_only.get()>
                         <Button
                             attr:r#type="button"
                             attr:disabled=move || saving.get()
@@ -1718,7 +1914,7 @@ fn TicketEditorDrawer(
                         >
                             {move || if saving.get() { "Saving..." } else { "Save Changes" }}
                         </Button>
-                    })}
+                    </Show>
                 </DialogFooter>
             </div>
 
@@ -1737,18 +1933,25 @@ fn TicketEditorDrawer(
                     />
                     <div class="max-h-60 overflow-y-auto divide-y divide-border border border-border rounded-md">
                         {move || {
+                            let Some(tid) = ticket_id.get() else {
+                                return view! { <div /> }.into_any();
+                            };
                             let q = subtask_search.get().to_lowercase();
-                            let avail: Vec<TicketDto> = all_tickets_stored.with_value(|all| {
-                                all.iter()
-                                    .filter(|t| {
-                                        t.ticket_id != tid
-                                            && t.parent_id.is_none()
-                                            && t.status != TicketStatus::Finished
-                                            && (q.is_empty() || t.name.to_lowercase().contains(&q))
-                                    })
-                                    .cloned()
-                                    .collect()
-                            });
+                            let all = all_tickets.get();
+                            let parent_ids_with_children: HashSet<Uuid> = all
+                                .iter()
+                                .filter_map(|t| t.parent_id)
+                                .collect();
+                            let avail: Vec<TicketDto> = all
+                                .into_iter()
+                                .filter(|t| {
+                                    t.ticket_id != tid
+                                        && t.parent_id.is_none()
+                                        && !parent_ids_with_children.contains(&t.ticket_id)
+                                        && t.status != TicketStatus::Finished
+                                        && (q.is_empty() || t.name.to_lowercase().contains(&q))
+                                })
+                                .collect();
                             if avail.is_empty() {
                                 return view! {
                                     <p class="p-4 text-center text-xs text-muted-foreground">
@@ -1788,6 +1991,68 @@ fn TicketEditorDrawer(
                     </div>
                 </div>
             </Modal>
+        </div>
+    }
+}
+
+enum TimelineEntry<'a> {
+    Comment(&'a CommentDto),
+    History(&'a HistoryEventDto),
+}
+
+impl TimelineEntry<'_> {
+    fn timestamp(&self) -> chrono::DateTime<Utc> {
+        match self {
+            Self::Comment(c) => c.creation_date,
+            Self::History(h) => h.performed_at,
+        }
+    }
+}
+
+fn render_comment_card(c: &CommentDto, lightbox_src: RwSignal<Option<String>>) -> impl IntoView {
+    let author = c.author_name.clone();
+    let created = format_datetime_readable(c.creation_date);
+    let desc = c.description.clone();
+    let images = c.images.clone();
+    view! {
+        <div class="rounded-md bg-muted/40 p-3 space-y-1">
+            <div class="flex justify-between text-[11px]">
+                <span class="font-semibold text-foreground">{author}</span>
+                <span class="text-muted-foreground">{created}</span>
+            </div>
+            <p class="text-xs text-foreground whitespace-pre-wrap">{desc}</p>
+            {(!images.is_empty()).then(|| view! {
+                <div class="flex flex-wrap gap-1.5 pt-1">
+                    {images.into_iter().map(|img| {
+                        let s = img.image_src;
+                        let sc = s.clone();
+                        view! {
+                            <img src=s alt="Comment image" class="h-12 w-12 rounded object-cover cursor-pointer" on:click=move |_| lightbox_src.set(Some(sc.clone())) />
+                        }
+                    }).collect_view()}
+                </div>
+            })}
+        </div>
+    }
+}
+
+fn render_history_row(h: &HistoryEventDto) -> impl IntoView {
+    let performer = h.performer_name.clone();
+    let sentence = format_history_sentence(h);
+    let performed = format_datetime_readable(h.performed_at);
+    view! {
+        <div class="flex items-start gap-2.5 text-xs text-muted-foreground">
+            <span class="mt-0.5 rounded-full bg-brand-50 p-1 text-brand-600">
+                <Icon icon=i::LuHistory width="11" height="11" />
+            </span>
+            <div>
+                <p>
+                    <span class="font-medium text-foreground">{performer}</span>
+                    " "
+                    {sentence}
+                </p>
+                <p class="text-[10px]">{performed}</p>
+            </div>
         </div>
     }
 }

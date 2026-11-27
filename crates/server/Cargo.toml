@@ -19,7 +19,6 @@ hex = { workspace = true }
 hmac = { workspace = true }
 http = { workspace = true }
 infer = { workspace = true }
-jsonwebtoken = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }
 sea-orm = { workspace = true }

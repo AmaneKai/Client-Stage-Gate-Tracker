@@ -397,7 +397,12 @@ fn TicketsBoard(
                 view! {
                     <TableRow
                         class=if clickable { "cursor-pointer" } else { "hover:bg-transparent" }
-                        on:click=move |_| if clickable { nav_cb.run(href.clone()); }
+                        on:click=move |_| {
+                            if clickable {
+                                modal_open.set(false);
+                                nav_cb.run(href.clone());
+                            }
+                        }
                     >
                         <TableCell class="font-medium text-foreground">{t.name}</TableCell>
                         <TableCell class="text-muted-foreground">{t.project_name}</TableCell>
@@ -515,7 +520,7 @@ fn TicketsBoard(
                                         <TableHead class="text-right">"Due Date"</TableHead>
                                     </tr>
                                 </TableHeader>
-                                <TableBody>{render_rows(slice, false)}</TableBody>
+                                <TableBody>{render_rows(slice, true)}</TableBody>
                             </Table>
                         </div>
                         <TablePagination page=page cur_page=cur_page total_pages=total_pages start=start end=end total=total noun="tickets" />

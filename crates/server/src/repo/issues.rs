@@ -120,6 +120,7 @@ pub async fn list_issues(
 
 pub async fn create_issue(
     db: &DatabaseConnection,
+    supabase_url: &str,
     user_id: Uuid,
     input: IssueCreateInput,
 ) -> AppResult<Uuid> {
@@ -127,6 +128,9 @@ pub async fn create_issue(
     input
         .validate()
         .map_err(|e| AppError::Validation(first_validation_error(&e)))?;
+
+    let step_images: Vec<String> = input.steps.iter().filter_map(|s| s.image.clone()).collect();
+    crate::crypto::validate_storage_image_urls(&step_images, supabase_url)?;
 
     let stored_type = if input.issue_type == "other" {
         input.specific_type.trim().to_string()

@@ -1,0 +1,48 @@
+services:
+  # Production build & run:
+  #   docker compose up --build app
+  app:
+    build:
+      context: .
+      target: runtime
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PORT: ${PORT:-3000}
+      NODE_ENV: ${NODE_ENV:-production}
+    ports:
+      - "${PORT:-3000}:${PORT:-3000}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  # Hot-reload development inside Docker (no local Rust/cargo-leptos needed):
+  #   docker compose --profile dev up --build dev
+  dev:
+    profiles: ["dev"]
+    build:
+      context: .
+      target: dev
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PORT: ${PORT:-3000}
+      NODE_ENV: development
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      - "${PORT:-3000}:${PORT:-3000}"
+      - "3001:3001"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - .:/app
+      - cargo_registry:/usr/local/cargo/registry
+      - cargo_git:/usr/local/cargo/git
+      - dev_target:/app/target
+
+volumes:
+  cargo_registry:
+  cargo_git:
+  dev_target:

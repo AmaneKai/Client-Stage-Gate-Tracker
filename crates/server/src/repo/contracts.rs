@@ -170,19 +170,32 @@ pub async fn get_contract_detail(
     })
 }
 
-/// Persists uploaded contract metadata and restores a soft-deleted row if needed (Bug Fix #2: never hard-deletes row).
+pub fn is_safe_contract_path(project_id: Uuid, path: &str) -> bool {
+    let prefix = format!("{project_id}/");
+    path.starts_with(&prefix) && path.ends_with(".pdf") && !path[prefix.len()..].contains('/')
+}
+
+/// Persists uploaded contract metadata inside a transaction, restores a soft-deleted row if needed,
+/// clears signatures, reverts project status to `Pending`, and returns `(detail_json, previous_file_path)`.
 pub async fn record_uploaded_contract(
     db: &DatabaseConnection,
     project_id: Uuid,
     contract_name: &str,
     file_path: &str,
-) -> AppResult<serde_json::Value> {
+) -> AppResult<(serde_json::Value, Option<String>)> {
+    let txn = db
+        .begin()
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+
     let existing = contracts::Entity::find()
         .filter(contracts::Column::ProjectId.eq(project_id))
-        .one(db)
+        .one(&txn)
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?
         .ok_or_else(|| AppError::NotFound("Contract row not found for this project.".into()))?;
+
+    let previous_file_path = existing.file_path.clone();
 
     let mut am: contracts::ActiveModel = existing.into();
     am.is_deleted = ActiveValue::Set(false);
@@ -196,7 +209,7 @@ pub async fn record_uploaded_contract(
     am.client_initials = ActiveValue::Set(None);
     am.client_signed_at = ActiveValue::Set(None);
 
-    let updated = am.update(db).await.map_err(|e| {
+    let updated = am.update(&txn).await.map_err(|e| {
         if crate::repo::is_unique_violation(&e) {
             AppError::Conflict("A contract with this name already exists.".into())
         } else {
@@ -204,11 +217,31 @@ pub async fn record_uploaded_contract(
         }
     })?;
 
-    Ok(serde_json::json!({
-        "contract_id": updated.contract_id,
-        "contract_name": updated.contract_name,
-        "file_path": updated.file_path,
-    }))
+    if previous_file_path.is_some()
+        && let Some(proj) = projects::Entity::find_by_id(project_id)
+            .one(&txn)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?
+    {
+        let mut pam: projects::ActiveModel = proj.into();
+        pam.status = ActiveValue::Set(entity::ProjectStatus::Pending);
+        pam.update(&txn)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+    }
+
+    txn.commit()
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+
+    Ok((
+        serde_json::json!({
+            "contract_id": updated.contract_id,
+            "contract_name": updated.contract_name,
+            "file_path": updated.file_path,
+        }),
+        previous_file_path,
+    ))
 }
 
 pub async fn delete_contract(
@@ -225,31 +258,31 @@ pub async fn delete_contract(
     )
     .await?;
 
+    let txn = db
+        .begin()
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+
     let contract = contracts::Entity::find()
         .filter(contracts::Column::ProjectId.eq(project_id))
-        .one(db)
+        .one(&txn)
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?
         .ok_or_else(|| AppError::NotFound("Contract not found.".into()))?;
 
-    if let Some(path) = &contract.file_path {
-        let prefix = format!("{project_id}/");
-        if !path.starts_with(&prefix)
-            || !path.ends_with(".pdf")
-            || path[prefix.len()..].contains('/')
-        {
-            return Err(AppError::BadRequest(
-                "Invalid file path for this project.".into(),
-            ));
-        }
-        supabase
-            .delete_objects("contracts", std::slice::from_ref(path))
-            .await?;
+    let stored_path = contract.file_path.clone();
+    if let Some(ref path) = stored_path
+        && !is_safe_contract_path(project_id, path)
+    {
+        return Err(AppError::BadRequest(
+            "Invalid file path for this project.".into(),
+        ));
     }
 
+    // Preserve `is_deleted = false` so `Contracts.client_id` continues linking the project to its client.
     let mut am: contracts::ActiveModel = contract.into();
-    am.is_deleted = ActiveValue::Set(true);
-    am.deleted_at = ActiveValue::Set(Some(to_fixed(Utc::now())));
+    am.is_deleted = ActiveValue::Set(false);
+    am.deleted_at = ActiveValue::Set(None);
     am.file_path = ActiveValue::Set(None);
     am.contract_name = ActiveValue::Set(None);
     am.client_signature = ActiveValue::Set(None);
@@ -258,9 +291,29 @@ pub async fn delete_contract(
     am.project_owner_signature = ActiveValue::Set(None);
     am.project_owner_initials = ActiveValue::Set(None);
     am.project_owner_signed_at = ActiveValue::Set(None);
-    am.update(db)
+    am.update(&txn)
         .await
         .map_err(|e| AppError::Internal(format!("Failed to delete contract: {e}")))?;
+
+    if let Some(proj) = projects::Entity::find_by_id(project_id)
+        .one(&txn)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?
+    {
+        let mut pam: projects::ActiveModel = proj.into();
+        pam.status = ActiveValue::Set(entity::ProjectStatus::Pending);
+        pam.update(&txn)
+            .await
+            .map_err(|e| AppError::Internal(format!("Failed to update project status: {e}")))?;
+    }
+
+    txn.commit()
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+
+    if let Some(path) = stored_path {
+        let _ = supabase.delete_objects("contracts", &[path]).await;
+    }
 
     Ok(())
 }

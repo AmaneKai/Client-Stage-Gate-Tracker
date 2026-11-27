@@ -208,23 +208,7 @@ pub async fn get_project_structure(
         }
     }
 
-    let stages_dto: Vec<StageSummaryDto> = stage_rows
-        .iter()
-        .map(|s| StageSummaryDto {
-            stage_id: s.stage_id,
-            project_id: s.project_id,
-            number: s.number,
-            name: s.name.clone(),
-            description: s.description.clone(),
-            plan_start_at: to_utc(s.plan_start_at),
-            plan_end_at: to_utc(s.plan_end_at),
-            actual_start_at: s.actual_start_at.map(to_utc),
-            actual_end_at: s.actual_end_at.map(to_utc),
-            approved: approved_stages.contains(&s.stage_id),
-        })
-        .collect();
-
-    // Compute project stats & expiring tickets
+    // Compute project & per-stage stats & expiring tickets
     let phase_rows = if stage_ids.is_empty() {
         vec![]
     } else {
@@ -273,6 +257,120 @@ pub async fn get_project_structure(
     for m in &module_rows {
         mods_by_phase.entry(m.phase_id).or_default().push(m);
     }
+
+    let phase_to_stage: HashMap<Uuid, Uuid> = phase_rows
+        .iter()
+        .map(|p| (p.phase_id, p.stage_id))
+        .collect();
+    let module_to_stage: HashMap<Uuid, Uuid> = module_rows
+        .iter()
+        .filter_map(|m| {
+            phase_to_stage
+                .get(&m.phase_id)
+                .map(|&sid| (m.module_id, sid))
+        })
+        .collect();
+    let workflow_to_stage: HashMap<Uuid, Uuid> = workflow_rows
+        .iter()
+        .filter_map(|w| {
+            module_to_stage
+                .get(&w.module_id)
+                .map(|&sid| (w.workflow_id, sid))
+        })
+        .collect();
+
+    let mut stage_phase_counts: HashMap<Uuid, (usize, usize)> = HashMap::new();
+    let mut stage_module_counts: HashMap<Uuid, (usize, usize)> = HashMap::new();
+    let mut stage_workflow_counts: HashMap<Uuid, (usize, usize)> = HashMap::new();
+    let mut stage_ticket_counts: HashMap<Uuid, (usize, usize)> = HashMap::new();
+
+    for p in &phase_rows {
+        let is_done = mods_by_phase
+            .get(&p.phase_id)
+            .is_some_and(|list| !list.is_empty() && list.iter().all(|m| m.actual_end_at.is_some()));
+        let entry = stage_phase_counts.entry(p.stage_id).or_insert((0, 0));
+        entry.1 += 1;
+        if is_done {
+            entry.0 += 1;
+        }
+    }
+    for m in &module_rows {
+        if let Some(&sid) = module_to_stage.get(&m.module_id) {
+            let entry = stage_module_counts.entry(sid).or_insert((0, 0));
+            entry.1 += 1;
+            if m.actual_end_at.is_some() {
+                entry.0 += 1;
+            }
+        }
+    }
+    for w in &workflow_rows {
+        if let Some(&sid) = workflow_to_stage.get(&w.workflow_id) {
+            let entry = stage_workflow_counts.entry(sid).or_insert((0, 0));
+            entry.1 += 1;
+            if w.actual_end_at.is_some() {
+                entry.0 += 1;
+            }
+        }
+    }
+    for t in &ticket_rows {
+        if let Some(&sid) = workflow_to_stage.get(&t.workflow_id) {
+            let entry = stage_ticket_counts.entry(sid).or_insert((0, 0));
+            entry.1 += 1;
+            if t.status == entity::Status::Finished {
+                entry.0 += 1;
+            }
+        }
+    }
+
+    let stages_dto: Vec<StageSummaryDto> = stage_rows
+        .iter()
+        .map(|s| {
+            let (p_done, p_total) = stage_phase_counts
+                .get(&s.stage_id)
+                .copied()
+                .unwrap_or((0, 0));
+            let (m_done, m_total) = stage_module_counts
+                .get(&s.stage_id)
+                .copied()
+                .unwrap_or((0, 0));
+            let (w_done, w_total) = stage_workflow_counts
+                .get(&s.stage_id)
+                .copied()
+                .unwrap_or((0, 0));
+            let (t_done, t_total) = stage_ticket_counts
+                .get(&s.stage_id)
+                .copied()
+                .unwrap_or((0, 0));
+            StageSummaryDto {
+                stage_id: s.stage_id,
+                project_id: s.project_id,
+                number: s.number,
+                name: s.name.clone(),
+                description: s.description.clone(),
+                plan_start_at: to_utc(s.plan_start_at),
+                plan_end_at: to_utc(s.plan_end_at),
+                actual_start_at: s.actual_start_at.map(to_utc),
+                actual_end_at: s.actual_end_at.map(to_utc),
+                approved: approved_stages.contains(&s.stage_id),
+                phases: CountProgressDto {
+                    done: p_done,
+                    total: p_total,
+                },
+                modules: CountProgressDto {
+                    done: m_done,
+                    total: m_total,
+                },
+                workflows: CountProgressDto {
+                    done: w_done,
+                    total: w_total,
+                },
+                tickets: CountProgressDto {
+                    done: t_done,
+                    total: t_total,
+                },
+            }
+        })
+        .collect();
 
     let phases_done = phase_rows
         .iter()
@@ -369,6 +467,21 @@ pub async fn get_project_structure(
             expiring_tickets,
         },
     })
+}
+
+pub async fn get_project_name(
+    db: &DatabaseConnection,
+    user_id: Uuid,
+    project_id: Uuid,
+) -> AppResult<String> {
+    authz::assert_project_access(db, project_id, user_id).await?;
+    let project = projects::Entity::find_by_id(project_id)
+        .filter(projects::Column::IsDeleted.eq(false))
+        .one(db)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?
+        .ok_or_else(|| AppError::NotFound("Project not found.".into()))?;
+    Ok(project.name)
 }
 
 pub async fn create_project(

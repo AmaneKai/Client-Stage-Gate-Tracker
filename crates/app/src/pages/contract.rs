@@ -96,6 +96,7 @@ pub fn ContractPage() -> impl IntoView {
     let upload_name = RwSignal::new(String::new());
     let upload_modal_open = RwSignal::new(false);
     let uploading = RwSignal::new(false);
+    let pdf_drag_over = RwSignal::new(false);
 
     // Delete & Approve confirmation modals
     let delete_open = RwSignal::new(false);
@@ -129,14 +130,29 @@ pub fn ContractPage() -> impl IntoView {
             if let Some(inp) = ev
                 .target()
                 .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
-                && let Some(f) = inp.files().and_then(|fl| fl.get(0))
             {
-                on_pick_pdf(f);
+                if let Some(f) = inp.files().and_then(|fl| fl.get(0)) {
+                    on_pick_pdf(f);
+                }
+                inp.set_value("");
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let _ = ev;
+        }
+    };
+
+    let on_drop_pdf = move |ev: leptos::ev::DragEvent| {
+        ev.prevent_default();
+        pdf_drag_over.set(false);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(file) = ev
+            .data_transfer()
+            .and_then(|dt| dt.files())
+            .and_then(|fl| fl.get(0))
+        {
+            on_pick_pdf(file);
         }
     };
 
@@ -312,36 +328,67 @@ pub fn ContractPage() -> impl IntoView {
                                             }.into_any()
                                         } else {
                                             view! {
-                                                <Empty class="min-h-[480px] border-0 bg-transparent p-10">
-                                                    <span class="text-brand-200"><Icon icon=i::LuFileText width="48" height="48" /></span>
-                                                    {if is_owner {
-                                                        view! {
-                                                            <div class="mt-2 space-y-2 max-w-sm">
-                                                                <EmptyTitle class="text-base">"Click to upload or drag and drop a PDF"</EmptyTitle>
-                                                                <EmptyDescription>
-                                                                    "Select a document from your computer to preview and prepare for signing here."
-                                                                </EmptyDescription>
-                                                                <label class="mt-4 inline-flex h-9 items-center gap-2 rounded-md bg-brand-600 hover:bg-brand-500 px-4 text-sm font-medium text-neutral-surface shadow-xs cursor-pointer">
-                                                                    <Icon icon=i::LuUpload width="15" height="15" />
-                                                                    <span>"Upload Contract"</span>
-                                                                    <input
-                                                                        type="file"
-                                                                        accept="application/pdf,.pdf"
-                                                                        class="hidden"
-                                                                        on:change=on_file_change
-                                                                    />
-                                                                </label>
-                                                            </div>
-                                                        }.into_any()
-                                                    } else {
-                                                        view! {
-                                                            <div class="mt-2 space-y-1">
-                                                                <EmptyTitle class="text-base">"No contract document has been uploaded yet."</EmptyTitle>
-                                                                <EmptyDescription>"Only the Project Owner can upload the contract."</EmptyDescription>
-                                                            </div>
-                                                        }.into_any()
-                                                    }}
-                                                </Empty>
+                                                <div
+                                                    class=move || format!(
+                                                        "flex-1 transition-colors {}",
+                                                        if is_owner && pdf_drag_over.get() {
+                                                            "rounded-lg border-2 border-dashed border-brand-500 bg-brand-10/60"
+                                                        } else {
+                                                            ""
+                                                        }
+                                                    )
+                                                    on:dragover=move |ev| {
+                                                        if is_owner {
+                                                            ev.prevent_default();
+                                                            if !pdf_drag_over.get_untracked() {
+                                                                pdf_drag_over.set(true);
+                                                            }
+                                                        }
+                                                    }
+                                                    on:dragleave=move |_| {
+                                                        if pdf_drag_over.get_untracked() {
+                                                            pdf_drag_over.set(false);
+                                                        }
+                                                    }
+                                                    on:drop=move |ev| {
+                                                        if is_owner {
+                                                            on_drop_pdf(ev);
+                                                        } else {
+                                                            ev.prevent_default();
+                                                        }
+                                                    }
+                                                >
+                                                    <Empty class="min-h-[480px] border-0 bg-transparent p-10">
+                                                        <span class="text-brand-200"><Icon icon=i::LuFileText width="48" height="48" /></span>
+                                                        {if is_owner {
+                                                            view! {
+                                                                <div class="mt-2 space-y-2 max-w-sm">
+                                                                    <EmptyTitle class="text-base">"Click to upload or drag and drop a PDF"</EmptyTitle>
+                                                                    <EmptyDescription>
+                                                                        "Select a document from your computer to preview and prepare for signing here."
+                                                                    </EmptyDescription>
+                                                                    <label class="mt-4 inline-flex h-9 items-center gap-2 rounded-md bg-brand-600 hover:bg-brand-500 px-4 text-sm font-medium text-neutral-surface shadow-xs cursor-pointer">
+                                                                        <Icon icon=i::LuUpload width="15" height="15" />
+                                                                        <span>"Upload Contract"</span>
+                                                                        <input
+                                                                            type="file"
+                                                                            accept="application/pdf,.pdf"
+                                                                            class="hidden"
+                                                                            on:change=on_file_change
+                                                                        />
+                                                                    </label>
+                                                                </div>
+                                                            }.into_any()
+                                                        } else {
+                                                            view! {
+                                                                <div class="mt-2 space-y-1">
+                                                                    <EmptyTitle class="text-base">"No contract document has been uploaded yet."</EmptyTitle>
+                                                                    <EmptyDescription>"Only the Project Owner can upload the contract."</EmptyDescription>
+                                                                </div>
+                                                            }.into_any()
+                                                        }}
+                                                    </Empty>
+                                                </div>
                                             }.into_any()
                                         }}
                                     </Card>
@@ -573,56 +620,21 @@ fn SignatoryRow(sig: SignatoryDto) -> impl IntoView {
     }
 }
 
-/// Renders the signer's full name onto an HTML canvas in 'Great Vibes', cursive (30px, #181724) as a PNG preview.
+/// Renders the signer's full name directly in 'Great Vibes', cursive so the browser always uses the
+/// loaded webfont without permanently baking a fallback font into a canvas PNG.
 #[component]
 fn CursiveSignatureBox(name: String) -> impl IntoView {
-    let png_data_url = RwSignal::new(None::<String>);
-    let name_stored = StoredValue::new(name.clone());
-
-    Effect::new(move |_| {
-        #[cfg(target_arch = "wasm32")]
-        {
-            use wasm_bindgen::JsCast;
-            let text = name_stored.get_value();
-            if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
-                if let Ok(el) = doc.create_element("canvas") {
-                    if let Ok(canvas) = el.dyn_into::<web_sys::HtmlCanvasElement>() {
-                        canvas.set_width(320);
-                        canvas.set_height(64);
-                        if let Ok(Some(ctx_obj)) = canvas.get_context("2d") {
-                            if let Ok(ctx) = ctx_obj.dyn_into::<web_sys::CanvasRenderingContext2d>()
-                            {
-                                ctx.set_font("30px 'Great Vibes', cursive");
-                                ctx.set_fill_style_str("#181724");
-                                ctx.set_text_baseline("middle");
-                                let _ = ctx.fill_text(&text, 12.0, 34.0);
-                                if let Ok(url) = canvas.to_data_url_with_type("image/png") {
-                                    png_data_url.set(Some(url));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let _ = name_stored;
-        }
-    });
-
     view! {
-        <div class="rounded border border-dashed border-lavender-300 bg-neutral-surface-subtle px-3 py-2 flex items-center justify-center min-h-14">
-            {move || match png_data_url.get() {
-                Some(url) => view! {
-                    <img src=url alt="Digital signature" class="max-h-12 object-contain" />
-                }.into_any(),
-                None => view! {
-                    <span style="font-family: 'Great Vibes', cursive; font-size: 28px; color: #181724;">
-                        {name.clone()}
-                    </span>
-                }.into_any(),
-            }}
+        <div
+            aria-label="Digital signature"
+            class="rounded border border-dashed border-lavender-300 bg-neutral-surface-subtle px-3 py-2 flex items-center justify-center min-h-14 select-none"
+        >
+            <span
+                class="leading-tight tracking-wide truncate max-w-full"
+                style="font-family: 'Great Vibes', cursive; font-size: 30px; color: #181724;"
+            >
+                {name}
+            </span>
         </div>
     }
 }

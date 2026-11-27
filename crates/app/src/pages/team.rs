@@ -1,12 +1,12 @@
-use crate::api::{generate_staff_invite_code_fn, get_dashboard_role_fn, list_team_profiles_fn};
-use crate::shell::AppShell;
+use crate::api::{generate_staff_invite_code_fn, list_team_profiles_fn};
+use crate::shell::{AppShell, use_auth};
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, DialogDescription, DialogFooter,
     DialogTitle, Empty, EmptyTitle, FormField, Input, Label, Modal, PageHeader, PageSubtitle,
     PageTitle, SelectNative, Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
     TableWrapper, use_toast,
 };
-use domain::{DashboardRole, TeamMemberDto, department_badge_class, get_initials};
+use domain::{TeamMemberDto, department_badge_class, get_initials};
 use icondata as i;
 use leptos::prelude::*;
 use leptos_icons::Icon;
@@ -23,20 +23,13 @@ enum TeamSortCol {
 
 #[component]
 pub fn TeamPage() -> impl IntoView {
+    let auth = use_auth();
     let toast = use_toast();
     let clipboard = use_clipboard();
     let copy_text = Callback::new(move |text: String| (clipboard.copy)(&text));
 
     let team_res = Resource::new(|| (), |_| async move { list_team_profiles_fn().await });
-    let role_res = Resource::new(|| (), |_| async move { get_dashboard_role_fn().await });
-
-    let is_owner_sig = RwSignal::new(false);
-    Effect::new(move |_| {
-        if let Some(Ok(role)) = role_res.get() {
-            is_owner_sig.set(role == DashboardRole::Owner);
-        }
-    });
-    let is_owner = move || is_owner_sig.get();
+    let is_owner = move || auth.profile.get().is_some_and(|p| p.is_department_owner());
 
     let search = RwSignal::new(String::new());
     let sort_col = RwSignal::new(TeamSortCol::Name);

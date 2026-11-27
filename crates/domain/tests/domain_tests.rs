@@ -221,3 +221,83 @@ fn garde_validation_rules_work() {
     };
     assert!(good_signup.validate().is_ok());
 }
+
+#[test]
+fn phone_number_parsing_matches_longest_prefix_and_preserves_unknown() {
+    // Longest dial code wins (+971 and +63 before +1)
+    assert_eq!(
+        parse_phone_number("+971 501234567"),
+        ("+971", "501234567".to_string())
+    );
+    assert_eq!(
+        parse_phone_number("+639171234567"),
+        ("+63", "9171234567".to_string())
+    );
+    assert_eq!(
+        parse_phone_number("+44 7700900123"),
+        ("+44", "7700900123".to_string())
+    );
+    assert_eq!(
+        parse_phone_number("+1 5551234567"),
+        ("+1", "5551234567".to_string())
+    );
+    // Unknown country code is preserved untouched in the local part rather than stripped/overwritten
+    assert_eq!(
+        parse_phone_number("+880 1712345678"),
+        ("+1", "+880 1712345678".to_string())
+    );
+    assert_eq!(
+        parse_phone_number("+8801712345678"),
+        ("+1", "+8801712345678".to_string())
+    );
+    // Empty input defaults cleanly
+    assert_eq!(parse_phone_number(""), ("+1", String::new()));
+}
+
+#[test]
+fn validation_messages_are_human_friendly() {
+    let bad_login = LoginInput {
+        email: "not-an-email".to_string(),
+        password: String::new(),
+    };
+    let rep = bad_login.validate().unwrap_err();
+    let map = field_validation_errors(&rep);
+    assert_eq!(
+        map.get("email").map(String::as_str),
+        Some("Enter a valid email address")
+    );
+    assert_eq!(
+        map.get("password").map(String::as_str),
+        Some("This field is required")
+    );
+    assert!(!first_validation_error(&rep).contains("not a valid email"));
+
+    let short_pw = StaffSignupInput {
+        first_name: "Jean".to_string(),
+        last_name: "Gunnhildr".to_string(),
+        email: "jean@acesoft.io".to_string(),
+        phone: "+15551234567".to_string(),
+        job_title: "Product Director".to_string(),
+        invite_code: "K7Q2M9XWAB23".to_string(),
+        password: "123".to_string(),
+        confirm_password: "123".to_string(),
+    };
+    let pw_rep = short_pw.validate().unwrap_err();
+    let pw_map = field_validation_errors(&pw_rep);
+    assert_eq!(
+        pw_map.get("password").map(String::as_str),
+        Some("Password must be at least 6 characters")
+    );
+
+    let long_tag = TagCreateInput {
+        name: "a".repeat(25),
+        description: None,
+        color: Some("#22469c".to_string()),
+    };
+    let tag_rep = long_tag.validate().unwrap_err();
+    let tag_map = field_validation_errors(&tag_rep);
+    assert_eq!(
+        tag_map.get("name").map(String::as_str),
+        Some("Must be 12 characters or fewer")
+    );
+}

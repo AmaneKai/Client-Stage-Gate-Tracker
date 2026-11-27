@@ -80,6 +80,26 @@ pub async fn email_exists(db: &DatabaseConnection, email: &str) -> AppResult<boo
     Ok(existing.is_some())
 }
 
+pub async fn resolve_department_by_invite_code(
+    db: &DatabaseConnection,
+    pepper: &str,
+    code: &str,
+) -> AppResult<(Uuid, String)> {
+    let hash = hash_invite_code(code, pepper);
+    let dept = department::Entity::find()
+        .filter(department::Column::InviteCodeHash.eq(hash))
+        .filter(department::Column::IsDeleted.eq(false))
+        .one(db)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?
+        .ok_or_else(|| {
+            AppError::BadRequest(
+                "Invalid invite code. Ask your project owner for the current code.".into(),
+            )
+        })?;
+    Ok((dept.department_id, dept.name))
+}
+
 #[derive(Debug, Clone)]
 pub struct CreateProfileParams {
     pub user_id: Uuid,

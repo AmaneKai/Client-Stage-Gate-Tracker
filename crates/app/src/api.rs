@@ -106,6 +106,16 @@ pub async fn signup_staff_fn(input: StaffSignupInput) -> Result<SignupOutcome, S
         ));
     }
 
+    // Verify department invite code BEFORE creating the Supabase Auth user
+    server::repo::auth_profile::resolve_department_by_invite_code(
+        &state.db,
+        &state.config.client_invite_pepper,
+        &input.invite_code,
+    )
+    .await
+    .map_err(map_err)?;
+
+    let (code_verifier, code_challenge) = server::crypto::generate_pkce_pair();
     let redirect_to = format!("{}/signup-callback", state.config.site_url);
     let signup_resp = state
         .supabase
@@ -119,6 +129,7 @@ pub async fn signup_staff_fn(input: StaffSignupInput) -> Result<SignupOutcome, S
                 "phone": input.phone.trim(),
             }),
             &redirect_to,
+            &code_challenge,
         )
         .await
         .map_err(map_err)?;
@@ -128,12 +139,6 @@ pub async fn signup_staff_fn(input: StaffSignupInput) -> Result<SignupOutcome, S
         .ok_or_else(|| ServerFnError::new("Could not determine created user ID."))?;
 
     let has_session = signup_resp.access_token.is_some() && signup_resp.refresh_token.is_some();
-    if let (Some(at), Some(rt)) = (signup_resp.access_token, signup_resp.refresh_token) {
-        let (access, refresh) =
-            server::http::build_session_cookies(at, rt, state.config.is_production);
-        append_set_cookie(access);
-        append_set_cookie(refresh);
-    }
 
     server::repo::auth_profile::create_profile_for_signup(
         &state.db,
@@ -152,6 +157,18 @@ pub async fn signup_staff_fn(input: StaffSignupInput) -> Result<SignupOutcome, S
     )
     .await
     .map_err(map_err)?;
+
+    if let (Some(at), Some(rt)) = (signup_resp.access_token, signup_resp.refresh_token) {
+        let (access, refresh) =
+            server::http::build_session_cookies(at, rt, state.config.is_production);
+        append_set_cookie(access);
+        append_set_cookie(refresh);
+    } else {
+        append_set_cookie(server::http::build_pkce_verifier_cookie(
+            code_verifier,
+            state.config.is_production,
+        ));
+    }
 
     Ok(SignupOutcome {
         has_session,
@@ -187,6 +204,7 @@ pub async fn signup_client_fn(input: ClientSignupInput) -> Result<SignupOutcome,
     .await
     .map_err(map_err)?;
 
+    let (code_verifier, code_challenge) = server::crypto::generate_pkce_pair();
     let redirect_to = format!("{}/signup-callback", state.config.site_url);
     let signup_resp = state
         .supabase
@@ -200,6 +218,7 @@ pub async fn signup_client_fn(input: ClientSignupInput) -> Result<SignupOutcome,
                 "phone": input.phone.trim(),
             }),
             &redirect_to,
+            &code_challenge,
         )
         .await
         .map_err(map_err)?;
@@ -209,12 +228,6 @@ pub async fn signup_client_fn(input: ClientSignupInput) -> Result<SignupOutcome,
         .ok_or_else(|| ServerFnError::new("Could not determine created user ID."))?;
 
     let has_session = signup_resp.access_token.is_some() && signup_resp.refresh_token.is_some();
-    if let (Some(at), Some(rt)) = (signup_resp.access_token, signup_resp.refresh_token) {
-        let (access, refresh) =
-            server::http::build_session_cookies(at, rt, state.config.is_production);
-        append_set_cookie(access);
-        append_set_cookie(refresh);
-    }
 
     server::repo::auth_profile::create_profile_for_signup(
         &state.db,
@@ -233,6 +246,18 @@ pub async fn signup_client_fn(input: ClientSignupInput) -> Result<SignupOutcome,
     )
     .await
     .map_err(map_err)?;
+
+    if let (Some(at), Some(rt)) = (signup_resp.access_token, signup_resp.refresh_token) {
+        let (access, refresh) =
+            server::http::build_session_cookies(at, rt, state.config.is_production);
+        append_set_cookie(access);
+        append_set_cookie(refresh);
+    } else {
+        append_set_cookie(server::http::build_pkce_verifier_cookie(
+            code_verifier,
+            state.config.is_production,
+        ));
+    }
 
     Ok(SignupOutcome {
         has_session,
@@ -336,6 +361,14 @@ pub async fn generate_staff_invite_code_fn(
 pub async fn list_projects_fn() -> Result<Vec<ProjectCardDto>, ServerFnError> {
     let (state, user_id) = require_ctx()?;
     server::repo::projects::list_projects_for_member(&state.db, user_id)
+        .await
+        .map_err(map_err)
+}
+
+#[server]
+pub async fn get_project_name_fn(project_id: Uuid) -> Result<String, ServerFnError> {
+    let (state, user_id) = require_ctx()?;
+    server::repo::projects::get_project_name(&state.db, user_id, project_id)
         .await
         .map_err(map_err)
 }
@@ -568,7 +601,7 @@ pub async fn get_project_gantt_fn(project_id: Uuid) -> Result<ProjectGanttDto, S
 #[server]
 pub async fn create_ticket_fn(input: TicketCreateInput) -> Result<Uuid, ServerFnError> {
     let (state, user_id) = require_ctx()?;
-    server::repo::tickets::create_ticket(&state.db, user_id, input)
+    server::repo::tickets::create_ticket(&state.db, &state.config.supabase_url, user_id, input)
         .await
         .map_err(map_err)
 }
@@ -631,6 +664,7 @@ pub async fn create_ticket_comment_fn(
     let (state, user_id) = require_ctx()?;
     server::repo::tickets::create_ticket_comment(
         &state.db,
+        &state.config.supabase_url,
         user_id,
         ticket_id,
         &description,
@@ -685,7 +719,7 @@ pub async fn get_gate_overview_fn(stage_id: Uuid) -> Result<GateOverviewDto, Ser
 #[server]
 pub async fn decide_gate_fn(input: GateDecisionInput) -> Result<(), ServerFnError> {
     let (state, user_id) = require_ctx()?;
-    server::repo::gates::decide_gate(&state.db, user_id, input)
+    server::repo::gates::decide_gate(&state.db, &state.config.supabase_url, user_id, input)
         .await
         .map_err(map_err)
 }
@@ -705,9 +739,16 @@ pub async fn create_gate_comment_fn(
     image_urls: Vec<String>,
 ) -> Result<Uuid, ServerFnError> {
     let (state, user_id) = require_ctx()?;
-    server::repo::gates::create_gate_comment(&state.db, user_id, gate_id, &description, image_urls)
-        .await
-        .map_err(map_err)
+    server::repo::gates::create_gate_comment(
+        &state.db,
+        &state.config.supabase_url,
+        user_id,
+        gate_id,
+        &description,
+        image_urls,
+    )
+    .await
+    .map_err(map_err)
 }
 
 // ── Contracts ─────────────────────────────────────────────────────────────────
@@ -802,7 +843,7 @@ pub async fn list_issues_fn(project_id: Uuid) -> Result<Vec<IssueDto>, ServerFnE
 #[server]
 pub async fn create_issue_fn(input: IssueCreateInput) -> Result<Uuid, ServerFnError> {
     let (state, user_id) = require_ctx()?;
-    server::repo::issues::create_issue(&state.db, user_id, input)
+    server::repo::issues::create_issue(&state.db, &state.config.supabase_url, user_id, input)
         .await
         .map_err(map_err)
 }

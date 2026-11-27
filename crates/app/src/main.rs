@@ -51,6 +51,7 @@ async fn async_main() {
         db: db_conn,
         config: config.clone(),
         supabase,
+        refresh_dedup: server::state::RefreshDeduplicator::new(),
     };
 
     let conf = get_configuration(None).expect("Failed to read Leptos configuration");
@@ -81,7 +82,8 @@ async fn async_main() {
         Extension(session): Extension<Option<SessionUser>>,
         req: Request,
     ) -> impl IntoResponse {
-        if req.uri().path() == "/" {
+        let path = req.uri().path();
+        if path == "/" {
             let target = match &session {
                 None => "/login",
                 Some(sess) => {
@@ -94,6 +96,14 @@ async fn async_main() {
                 }
             };
             return axum::response::Redirect::temporary(target).into_response();
+        }
+        let is_public = path == "/login"
+            || path.starts_with("/signup")
+            || path.starts_with("/pkg/")
+            || path.starts_with("/assets/")
+            || path == "/favicon.ico";
+        if session.is_none() && !is_public {
+            return axum::response::Redirect::temporary("/login").into_response();
         }
         let opts_for_shell = leptos_options.clone();
         let handler = leptos_axum::render_route_with_context(

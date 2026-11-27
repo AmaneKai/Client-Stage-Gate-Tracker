@@ -23,6 +23,7 @@ use leptos::prelude::*;
 use leptos_icons::Icon;
 use leptos_router::components::A;
 use leptos_use_fn_debounce_throttle::use_debounce_fn;
+use leptos_use_on_click_outside::on_click_outside;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -432,6 +433,10 @@ fn ProjectCard(
     on_delete: Callback<ProjectCardDto>,
 ) -> impl IntoView {
     let menu_open = RwSignal::new(false);
+    let menu_ref = NodeRef::<leptos::html::Div>::new();
+    let _ = on_click_outside(menu_ref, move |_| {
+        menu_open.set(false);
+    });
     let badge_variant = match project.status {
         ProjectStatus::Active => BadgeVariant::Brand,
         ProjectStatus::Pending => BadgeVariant::Destructive,
@@ -468,7 +473,7 @@ fn ProjectCard(
                 </A>
 
                 {project.is_owner.then(|| view! {
-                    <div class="relative">
+                    <div class="relative" node_ref=menu_ref>
                         <Button
                             variant=ButtonVariant::Ghost size=ButtonSize::IconSm class="text-muted-foreground"
                             attr:r#type="button" attr:aria-label="Project options"

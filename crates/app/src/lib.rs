@@ -6,7 +6,6 @@ pub mod shell;
 pub mod ui;
 
 use leptos::prelude::*;
-use leptos_fetch::QueryClient;
 use leptos_meta::{Link, Meta, MetaTags, Stylesheet, Title, provide_meta_context};
 use leptos_router::components::{Route, Router, Routes};
 use leptos_router::path;
@@ -52,7 +51,6 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
 #[component]
 pub fn App() -> impl IntoView {
     provide_meta_context();
-    QueryClient::new().provide();
     ToastContext::provide();
     shell::BreadcrumbContext::provide();
 

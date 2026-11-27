@@ -1,5 +1,5 @@
-use crate::api::{create_issue_fn, list_issues_fn};
-use crate::shell::AppShell;
+use crate::api::{create_issue_fn, get_project_name_fn, list_issues_fn};
+use crate::shell::{AppShell, BreadcrumbItem, use_breadcrumbs};
 #[cfg(target_arch = "wasm32")]
 use crate::ui::create_file_object_url;
 use crate::ui::{
@@ -39,6 +39,7 @@ struct DraftStep {
 #[component]
 pub fn IssuesPage() -> impl IntoView {
     let toast = use_toast();
+    let bc = use_breadcrumbs();
     let params = use_params_map();
 
     let project_id = Memo::new(move |_| {
@@ -46,6 +47,35 @@ pub fn IssuesPage() -> impl IntoView {
             .get()
             .get("projectId")
             .and_then(|s| Uuid::parse_str(&s).ok())
+    });
+
+    let project_name_res = Resource::new(
+        move || project_id.get(),
+        |pid| async move {
+            match pid {
+                Some(id) => get_project_name_fn(id).await.ok(),
+                None => None,
+            }
+        },
+    );
+
+    Effect::new(move |_| {
+        if let (Some(pid), Some(Some(pname))) = (project_id.get(), project_name_res.get()) {
+            bc.set(vec![
+                BreadcrumbItem {
+                    label: "Projects".to_string(),
+                    href: Some("/projects".to_string()),
+                },
+                BreadcrumbItem {
+                    label: pname,
+                    href: Some(format!("/projects/{pid}")),
+                },
+                BreadcrumbItem {
+                    label: "Issues".to_string(),
+                    href: None,
+                },
+            ]);
+        }
     });
 
     let reload = RwSignal::new(0u32);
@@ -97,6 +127,10 @@ pub fn IssuesPage() -> impl IntoView {
             }
         });
     };
+
+    on_cleanup(move || {
+        cleanup_step_previews();
+    });
 
     let open_report = move |_| {
         cleanup_step_previews();
@@ -731,6 +765,7 @@ pub fn IssuesPage() -> impl IntoView {
                                                                     if let Some(file) = input.files().and_then(|fl| fl.get(0)) {
                                                                         if file.size() > crate::ui::MAX_IMAGE_BYTES {
                                                                             toast.error("File Too Large", format!("\"{}\" must be under 5MB.", file.name()));
+                                                                            input.set_value("");
                                                                             return;
                                                                         }
                                                                         let preview = create_file_object_url(&file);
@@ -743,6 +778,7 @@ pub fn IssuesPage() -> impl IntoView {
                                                                             }
                                                                         });
                                                                     }
+                                                                    input.set_value("");
                                                                 }
                                                             }
                                                             #[cfg(not(target_arch = "wasm32"))]

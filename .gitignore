@@ -11,3 +11,6 @@
 .DS_Store
 .idea/
 *.swp
+
+# Local Supabase CLI workspace (created by scripts/dev-up.sh)
+supabase/

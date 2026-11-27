@@ -1,8 +1,8 @@
 use crate::api::{
-    create_variable_fn, delete_variable_fn, list_variables_fn, toggle_variable_visibility_fn,
-    update_variable_fn,
+    create_variable_fn, delete_variable_fn, get_project_name_fn, list_variables_fn,
+    toggle_variable_visibility_fn, update_variable_fn,
 };
-use crate::shell::{AppShell, use_auth};
+use crate::shell::{AppShell, BreadcrumbItem, use_auth, use_breadcrumbs};
 use crate::ui::{
     BackLink, Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, ConfirmPhraseModal,
     DialogFooter, DialogTitle, FieldError, FormField, Input, Label, Modal, PageHeader,
@@ -32,6 +32,7 @@ enum VarSortCol {
 pub fn VariablesPage() -> impl IntoView {
     let auth = use_auth();
     let toast = use_toast();
+    let bc = use_breadcrumbs();
     let clipboard = use_clipboard();
     let copy_text = Callback::new(move |text: String| (clipboard.copy)(&text));
     let params = use_params_map();
@@ -41,6 +42,35 @@ pub fn VariablesPage() -> impl IntoView {
             .get()
             .get("projectId")
             .and_then(|s| Uuid::parse_str(&s).ok())
+    });
+
+    let project_name_res = Resource::new(
+        move || project_id.get(),
+        |pid| async move {
+            match pid {
+                Some(id) => get_project_name_fn(id).await.ok(),
+                None => None,
+            }
+        },
+    );
+
+    Effect::new(move |_| {
+        if let (Some(pid), Some(Some(pname))) = (project_id.get(), project_name_res.get()) {
+            bc.set(vec![
+                BreadcrumbItem {
+                    label: "Projects".to_string(),
+                    href: Some("/projects".to_string()),
+                },
+                BreadcrumbItem {
+                    label: pname,
+                    href: Some(format!("/projects/{pid}")),
+                },
+                BreadcrumbItem {
+                    label: "Project Variables".to_string(),
+                    href: None,
+                },
+            ]);
+        }
     });
 
     let read_only = move || auth.profile.get().is_some_and(|p| p.is_client());
@@ -117,6 +147,7 @@ pub fn VariablesPage() -> impl IntoView {
                 f_errors.set(field_validation_errors(&rep));
                 return;
             }
+            f_errors.set(HashMap::new());
             f_busy.set(true);
             let vname = input.name.clone();
             leptos::task::spawn_local(async move {
@@ -146,6 +177,7 @@ pub fn VariablesPage() -> impl IntoView {
                 f_errors.set(field_validation_errors(&rep));
                 return;
             }
+            f_errors.set(HashMap::new());
             f_busy.set(true);
             let vname = input.name.clone();
             leptos::task::spawn_local(async move {

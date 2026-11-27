@@ -146,6 +146,11 @@ pub fn GateOverviewPage() -> impl IntoView {
         disc_files.set(vec![]);
     };
 
+    on_cleanup(move || {
+        clear_fb_files();
+        clear_disc_files();
+    });
+
     let append_image_files = move |ev: leptos::ev::Event, to_disc: bool| {
         #[cfg(target_arch = "wasm32")]
         {
@@ -153,25 +158,27 @@ pub fn GateOverviewPage() -> impl IntoView {
             if let Some(inp) = ev
                 .target()
                 .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
-                && let Some(files) = inp.files()
             {
-                for idx in 0..files.length() {
-                    if let Some(f) = files.get(idx) {
-                        if f.size() > crate::ui::MAX_IMAGE_BYTES {
-                            toast.error(
-                                "File Too Large",
-                                format!("\"{}\" must be under 5MB.", f.name()),
-                            );
-                            continue;
-                        }
-                        let p = create_file_object_url(&f);
-                        if to_disc {
-                            disc_files.update(|list| list.push((f, p)));
-                        } else {
-                            fb_files.update(|list| list.push((f, p)));
+                if let Some(files) = inp.files() {
+                    for idx in 0..files.length() {
+                        if let Some(f) = files.get(idx) {
+                            if f.size() > crate::ui::MAX_IMAGE_BYTES {
+                                toast.error(
+                                    "File Too Large",
+                                    format!("\"{}\" must be under 5MB.", f.name()),
+                                );
+                                continue;
+                            }
+                            let p = create_file_object_url(&f);
+                            if to_disc {
+                                disc_files.update(|list| list.push((f, p)));
+                            } else {
+                                fb_files.update(|list| list.push((f, p)));
+                            }
                         }
                     }
                 }
+                inp.set_value("");
             }
         }
         #[cfg(not(target_arch = "wasm32"))]

@@ -274,12 +274,20 @@ pub fn ProjectStructurePage() -> impl IntoView {
                             ("issues", i::LuBug, "Issue Reporting"),
                             ("dashboard-analytics", i::LuChartGantt, "Gantt Chart"),
                         ];
-                        let stat_cards = [
-                            ("Phases Done", data.stats.phases.done, data.stats.phases.total),
-                            ("Modules Done", data.stats.modules.done, data.stats.modules.total),
-                            ("Workflows Done", data.stats.workflows.done, data.stats.workflows.total),
-                            ("Tickets Done", data.stats.tickets.done, data.stats.tickets.total),
-                        ];
+                        let stat_cards = match &active_stage {
+                            Some(s) => [
+                                ("Phases Done", s.phases.done, s.phases.total),
+                                ("Modules Done", s.modules.done, s.modules.total),
+                                ("Workflows Done", s.workflows.done, s.workflows.total),
+                                ("Tickets Done", s.tickets.done, s.tickets.total),
+                            ],
+                            None => [
+                                ("Phases Done", 0, 0),
+                                ("Modules Done", 0, 0),
+                                ("Workflows Done", 0, 0),
+                                ("Tickets Done", 0, 0),
+                            ],
+                        };
                         let nav_expiring = navigate.clone();
 
                         view! {

@@ -26,35 +26,43 @@ use leptos_router::hooks::{use_params_map, use_query_map};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-fn read_saved_phase() -> Option<usize> {
+#[cfg(target_arch = "wasm32")]
+fn phase_storage_key(stage_id: Uuid) -> String {
+    format!("stageEditorPhase:{stage_id}")
+}
+
+fn read_saved_phase(stage_id: Uuid) -> Option<usize> {
     #[cfg(target_arch = "wasm32")]
     {
+        let key = phase_storage_key(stage_id);
         web_sys::window()
             .and_then(|w| w.session_storage().ok().flatten())
-            .and_then(|s| s.get_item("stageEditorPhase").ok().flatten())
+            .and_then(|s| s.get_item(&key).ok().flatten())
             .and_then(|v| v.parse::<usize>().ok())
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
+        let _ = stage_id;
         None
     }
 }
 
-fn write_saved_phase(num: Option<usize>) {
+fn write_saved_phase(stage_id: Uuid, num: Option<usize>) {
     #[cfg(target_arch = "wasm32")]
     if let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) {
+        let key = phase_storage_key(stage_id);
         match num {
             Some(n) => {
-                let _ = storage.set_item("stageEditorPhase", &n.to_string());
+                let _ = storage.set_item(&key, &n.to_string());
             }
             None => {
-                let _ = storage.remove_item("stageEditorPhase");
+                let _ = storage.remove_item(&key);
             }
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = num;
+        let _ = (stage_id, num);
     }
 }
 
@@ -145,15 +153,23 @@ pub fn StageEditorPage() -> impl IntoView {
         },
     );
 
-    // Restore active phase from ?phase=N or sessionStorage["stageEditorPhase"]
+    // Restore active phase from ?phase=N or sessionStorage["stageEditorPhase:{stage_id}"]
     let active_phase = RwSignal::new(None::<usize>);
+    let last_stage_id = RwSignal::new(None::<Uuid>);
     Effect::new(move |_| {
+        let sid = stage_id.get();
+        let stage_changed = sid != last_stage_id.get_untracked();
+        if stage_changed {
+            last_stage_id.set(sid);
+            active_phase.set(None);
+        }
         let q_phase = query
             .get()
             .get("phase")
             .and_then(|v| v.parse::<usize>().ok());
-        if let Some(n) = q_phase.or_else(read_saved_phase)
-            && active_phase.get_untracked().is_none()
+        let saved = sid.and_then(read_saved_phase);
+        if let Some(n) = q_phase.or(saved)
+            && (stage_changed || active_phase.get_untracked().is_none())
         {
             active_phase.set(Some(n));
         }
@@ -161,7 +177,9 @@ pub fn StageEditorPage() -> impl IntoView {
 
     let select_phase = move |num: Option<usize>| {
         active_phase.set(num);
-        write_saved_phase(num);
+        if let Some(sid) = stage_id.get_untracked() {
+            write_saved_phase(sid, num);
+        }
         #[cfg(target_arch = "wasm32")]
         if let Some(win) = web_sys::window() {
             if let (Ok(loc), Ok(hist)) = (win.location().pathname(), win.history()) {
@@ -177,10 +195,12 @@ pub fn StageEditorPage() -> impl IntoView {
 
     Effect::new(move |_| {
         if let Some(Ok(tree)) = tree_res.get() {
-            if active_phase.get_untracked().is_none()
-                && let Some(first_num) = tree.phases.first().map(|p| p.number)
-            {
-                active_phase.set(Some(first_num));
+            let current = active_phase.get_untracked();
+            let valid = current.is_some_and(|n| tree.phases.iter().any(|p| p.number == n));
+            if !valid {
+                let fallback = tree.phases.first().map(|p| p.number);
+                active_phase.set(fallback);
+                write_saved_phase(tree.stage_id, fallback);
             }
             let pid = tree.project_id;
             let sid = tree.stage_id;
@@ -292,6 +312,7 @@ pub fn StageEditorPage() -> impl IntoView {
                 p_errors.set(field_validation_errors(&rep));
                 return;
             }
+            p_errors.set(HashMap::new());
             p_busy.set(true);
             let pname = input.name.clone();
             leptos::task::spawn_local(async move {
@@ -323,6 +344,7 @@ pub fn StageEditorPage() -> impl IntoView {
                 p_errors.set(field_validation_errors(&rep));
                 return;
             }
+            p_errors.set(HashMap::new());
             p_busy.set(true);
             let pname = input.name.clone();
             let tid = toast.loading(
@@ -369,6 +391,7 @@ pub fn StageEditorPage() -> impl IntoView {
                 m_errors.set(field_validation_errors(&rep));
                 return;
             }
+            m_errors.set(HashMap::new());
             m_busy.set(true);
             let mname = input.name.clone();
             leptos::task::spawn_local(async move {
@@ -399,6 +422,7 @@ pub fn StageEditorPage() -> impl IntoView {
                 m_errors.set(field_validation_errors(&rep));
                 return;
             }
+            m_errors.set(HashMap::new());
             m_busy.set(true);
             let mname = input.name.clone();
             let tid = toast.loading(
@@ -445,6 +469,7 @@ pub fn StageEditorPage() -> impl IntoView {
                 w_errors.set(field_validation_errors(&rep));
                 return;
             }
+            w_errors.set(HashMap::new());
             w_busy.set(true);
             let wname = input.name.clone();
             leptos::task::spawn_local(async move {
@@ -476,6 +501,7 @@ pub fn StageEditorPage() -> impl IntoView {
                 w_errors.set(field_validation_errors(&rep));
                 return;
             }
+            w_errors.set(HashMap::new());
             w_busy.set(true);
             let wname = input.name.clone();
             let tid = toast.loading(

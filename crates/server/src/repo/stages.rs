@@ -1,19 +1,20 @@
 use crate::authz;
 use crate::repo::{
-    entity_to_api_method, entity_to_ticket_status, tickets::rollup_module_and_phase, to_fixed,
-    to_utc,
+    domain_to_project_status, entity_to_api_method, entity_to_ticket_status,
+    tickets::{rollup_module_and_phase, rollup_phase_from_modules},
+    to_fixed, to_utc,
 };
 use chrono::Utc;
 use domain::{
     AppError, AppResult, GanttRowDto, ModuleCreateInput, ModuleNodeDto, ModuleUpdateInput,
-    PhaseCreateInput, PhaseNodeDto, PhaseUpdateInput, ProjectGanttDto, ReorderOutcome,
-    SortableSibling, StageCreateInput, StageTreeDto, StageUpdateInput, TagDto, TicketAssigneeDto,
-    TicketDto, WorkflowContextDto, WorkflowCreateInput, WorkflowNodeDto, WorkflowUpdateInput,
-    first_validation_error, generate_key_between, next_stage_number, reorder_by_sort_key,
-    should_keep_link_on_delete,
+    PhaseCreateInput, PhaseNodeDto, PhaseUpdateInput, ProjectGanttDto, ProjectStatus,
+    ReorderOutcome, SortableSibling, StageCreateInput, StageTreeDto, StageUpdateInput, TagDto,
+    TicketAssigneeDto, TicketDto, WorkflowContextDto, WorkflowCreateInput, WorkflowNodeDto,
+    WorkflowUpdateInput, compute_project_status, first_validation_error, generate_key_between,
+    next_stage_number, reorder_by_sort_key, should_keep_link_on_delete,
 };
 use entity::{
-    gates, issues, modules, phases, profiles, projects, role_assignments, stages, tags,
+    contracts, gates, issues, modules, phases, profiles, projects, role_assignments, stages, tags,
     ticket_assigned, ticket_tags, tickets, workflows,
 };
 use garde::Validate;
@@ -24,6 +25,74 @@ use sea_orm::{
 };
 use std::collections::HashMap;
 use uuid::Uuid;
+
+fn cmp_sort_key_then_plan_start(
+    a_key: &Option<String>,
+    a_start: &chrono::DateTime<chrono::FixedOffset>,
+    b_key: &Option<String>,
+    b_start: &chrono::DateTime<chrono::FixedOffset>,
+) -> std::cmp::Ordering {
+    match (a_key, b_key) {
+        (Some(ka), Some(kb)) => ka.cmp(kb).then_with(|| a_start.cmp(b_start)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a_start.cmp(b_start),
+    }
+}
+
+async fn sync_project_completion_status<C: ConnectionTrait>(
+    txn: &C,
+    project_id: Uuid,
+    now: chrono::DateTime<Utc>,
+) -> AppResult<()> {
+    let Some(proj) = projects::Entity::find_by_id(project_id)
+        .filter(projects::Column::IsDeleted.eq(false))
+        .one(txn)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?
+    else {
+        return Ok(());
+    };
+
+    let contract_signed = contracts::Entity::find()
+        .filter(contracts::Column::ProjectId.eq(project_id))
+        .filter(contracts::Column::IsDeleted.eq(false))
+        .one(txn)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?
+        .is_some_and(|c| c.client_signature.is_some() && c.project_owner_signature.is_some());
+
+    let active_stages = stages::Entity::find()
+        .filter(stages::Column::ProjectId.eq(project_id))
+        .filter(stages::Column::IsDeleted.eq(false))
+        .all(txn)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+
+    let total_stages = active_stages.len();
+    let finished_stages = active_stages
+        .iter()
+        .filter(|s| s.actual_end_at.is_some())
+        .count();
+
+    let next_status = compute_project_status(contract_signed, total_stages, finished_stages);
+    let next_entity_status = domain_to_project_status(next_status);
+    let next_actual_end = match next_status {
+        ProjectStatus::Completed => proj.actual_end_at.or_else(|| Some(to_fixed(now))),
+        ProjectStatus::Active | ProjectStatus::Pending => None,
+    };
+
+    if proj.status != next_entity_status || proj.actual_end_at != next_actual_end {
+        let mut pam: projects::ActiveModel = proj.into();
+        pam.status = ActiveValue::Set(next_entity_status);
+        pam.actual_end_at = ActiveValue::Set(next_actual_end);
+        pam.update(txn)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+    }
+
+    Ok(())
+}
 
 /// Shared helper: soft-deletes all non-deleted tickets under `workflow_ids` AND releases
 /// `issue_id` links for non-FINISHED tickets, setting those Issues back to UNLINKED atomically (Bug Fix #3).
@@ -144,6 +213,8 @@ pub async fn create_stage(
     .insert(&txn)
     .await
     .map_err(|e| AppError::Internal(format!("Failed to create stage gate: {e}")))?;
+
+    sync_project_completion_status(&txn, input.project_id, Utc::now()).await?;
 
     txn.commit()
         .await
@@ -294,6 +365,8 @@ pub async fn cascade_soft_delete_stage(
         }
     }
 
+    sync_project_completion_status(&txn, project_id, now).await?;
+
     txn.commit()
         .await
         .map_err(|e| AppError::Internal(e.to_string()))
@@ -325,11 +398,8 @@ pub async fn get_stage_tree(
         .all(db)
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
-    phase_rows.sort_by(|a, b| match (&a.sort_key, &b.sort_key) {
-        (Some(ka), Some(kb)) => ka.cmp(kb),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => a.plan_start_at.cmp(&b.plan_start_at),
+    phase_rows.sort_by(|a, b| {
+        cmp_sort_key_then_plan_start(&a.sort_key, &a.plan_start_at, &b.sort_key, &b.plan_start_at)
     });
 
     let phase_ids: Vec<Uuid> = phase_rows.iter().map(|p| p.phase_id).collect();
@@ -356,13 +426,8 @@ pub async fn get_stage_tree(
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?
     };
-    workflow_rows.sort_by(|a, b| match (&a.sort_key, &b.sort_key) {
-        (Some(ka), Some(kb)) => ka
-            .cmp(kb)
-            .then_with(|| a.plan_start_at.cmp(&b.plan_start_at)),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => a.plan_start_at.cmp(&b.plan_start_at),
+    workflow_rows.sort_by(|a, b| {
+        cmp_sort_key_then_plan_start(&a.sort_key, &a.plan_start_at, &b.sort_key, &b.plan_start_at)
     });
 
     let wf_ids: Vec<Uuid> = workflow_rows.iter().map(|w| w.workflow_id).collect();
@@ -511,9 +576,11 @@ pub async fn create_phase(
         .all(db)
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
-    siblings.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+    siblings.sort_by(|a, b| {
+        cmp_sort_key_then_plan_start(&a.sort_key, &a.plan_start_at, &b.sort_key, &b.plan_start_at)
+    });
 
-    let last_key = siblings.last().and_then(|p| p.sort_key.as_deref());
+    let last_key = siblings.iter().rev().find_map(|p| p.sort_key.as_deref());
     let sort_key = generate_key_between(last_key, None).map_err(AppError::Internal)?;
     let desc = input.description.trim();
 
@@ -598,11 +665,8 @@ pub async fn reorder_phase(
         .all(db)
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
-    rows.sort_by(|a, b| match (&a.sort_key, &b.sort_key) {
-        (Some(ka), Some(kb)) => ka.cmp(kb),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => a.plan_start_at.cmp(&b.plan_start_at),
+    rows.sort_by(|a, b| {
+        cmp_sort_key_then_plan_start(&a.sort_key, &a.plan_start_at, &b.sort_key, &b.plan_start_at)
     });
 
     let siblings: Vec<SortableSibling> = rows
@@ -706,6 +770,11 @@ pub async fn create_module(
         .validate()
         .map_err(|e| AppError::Validation(first_validation_error(&e)))?;
 
+    let txn = db
+        .begin()
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+
     let created = modules::ActiveModel {
         module_id: ActiveValue::NotSet,
         name: ActiveValue::Set(input.name.trim().to_string()),
@@ -717,9 +786,15 @@ pub async fn create_module(
         plan_end_at: ActiveValue::Set(to_fixed(input.plan_end)),
         actual_start_at: ActiveValue::Set(None),
     }
-    .insert(db)
+    .insert(&txn)
     .await
     .map_err(|e| AppError::Internal(format!("Failed to create module: {e}")))?;
+
+    rollup_phase_from_modules(&txn, input.phase_id).await?;
+
+    txn.commit()
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
 
     Ok(created.module_id)
 }
@@ -735,21 +810,32 @@ pub async fn update_module(
         .validate()
         .map_err(|e| AppError::Validation(first_validation_error(&e)))?;
 
+    let txn = db
+        .begin()
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+
     let module = modules::Entity::find_by_id(input.module_id)
         .filter(modules::Column::IsDeleted.eq(false))
-        .one(db)
+        .one(&txn)
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?
         .ok_or_else(|| AppError::NotFound("Module not found.".into()))?;
 
+    let phase_id = module.phase_id;
     let mut am: modules::ActiveModel = module.into();
     am.name = ActiveValue::Set(input.name.trim().to_string());
     am.plan_start_at = ActiveValue::Set(to_fixed(input.plan_start));
     am.plan_end_at = ActiveValue::Set(to_fixed(input.plan_end));
-    am.update(db)
+    am.update(&txn)
         .await
         .map_err(|e| AppError::Internal(format!("Failed to update module details: {e}")))?;
-    Ok(())
+
+    rollup_phase_from_modules(&txn, phase_id).await?;
+
+    txn.commit()
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))
 }
 
 pub async fn cascade_soft_delete_module(
@@ -813,15 +899,22 @@ pub async fn create_workflow(
         .validate()
         .map_err(|e| AppError::Validation(first_validation_error(&e)))?;
 
+    let txn = db
+        .begin()
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+
     let mut siblings = workflows::Entity::find()
         .filter(workflows::Column::ModuleId.eq(input.module_id))
         .filter(workflows::Column::IsDeleted.eq(false))
-        .all(db)
+        .all(&txn)
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
-    siblings.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+    siblings.sort_by(|a, b| {
+        cmp_sort_key_then_plan_start(&a.sort_key, &a.plan_start_at, &b.sort_key, &b.plan_start_at)
+    });
 
-    let last_key = siblings.last().and_then(|w| w.sort_key.as_deref());
+    let last_key = siblings.iter().rev().find_map(|w| w.sort_key.as_deref());
     let sort_key = generate_key_between(last_key, None).map_err(AppError::Internal)?;
 
     let created = workflows::ActiveModel {
@@ -838,9 +931,15 @@ pub async fn create_workflow(
         actual_start_at: ActiveValue::Set(None),
         sort_key: ActiveValue::Set(Some(sort_key)),
     }
-    .insert(db)
+    .insert(&txn)
     .await
     .map_err(|e| AppError::Internal(format!("Failed to create workflow: {e}")))?;
+
+    rollup_module_and_phase(&txn, input.module_id).await?;
+
+    txn.commit()
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
 
     Ok(created.workflow_id)
 }
@@ -856,21 +955,32 @@ pub async fn update_workflow(
         .validate()
         .map_err(|e| AppError::Validation(first_validation_error(&e)))?;
 
+    let txn = db
+        .begin()
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+
     let wf = workflows::Entity::find_by_id(input.workflow_id)
         .filter(workflows::Column::IsDeleted.eq(false))
-        .one(db)
+        .one(&txn)
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?
         .ok_or_else(|| AppError::NotFound("Workflow not found.".into()))?;
 
+    let module_id = wf.module_id;
     let mut am: workflows::ActiveModel = wf.into();
     am.name = ActiveValue::Set(input.name.trim().to_string());
     am.plan_start_at = ActiveValue::Set(to_fixed(input.plan_start));
     am.plan_end_at = ActiveValue::Set(to_fixed(input.plan_end));
-    am.update(db)
+    am.update(&txn)
         .await
         .map_err(|e| AppError::Internal(format!("Failed to update workflow: {e}")))?;
-    Ok(())
+
+    rollup_module_and_phase(&txn, module_id).await?;
+
+    txn.commit()
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))
 }
 
 pub async fn reorder_workflow(
@@ -895,13 +1005,8 @@ pub async fn reorder_workflow(
         .all(db)
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
-    rows.sort_by(|a, b| match (&a.sort_key, &b.sort_key) {
-        (Some(ka), Some(kb)) => ka
-            .cmp(kb)
-            .then_with(|| a.plan_start_at.cmp(&b.plan_start_at)),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => a.plan_start_at.cmp(&b.plan_start_at),
+    rows.sort_by(|a, b| {
+        cmp_sort_key_then_plan_start(&a.sort_key, &a.plan_start_at, &b.sort_key, &b.plan_start_at)
     });
 
     let siblings: Vec<SortableSibling> = rows
@@ -998,7 +1103,9 @@ pub async fn get_workflow_context(
         .all(db)
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
-    stage_phases.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+    stage_phases.sort_by(|a, b| {
+        cmp_sort_key_then_plan_start(&a.sort_key, &a.plan_start_at, &b.sort_key, &b.plan_start_at)
+    });
     let phase_number = stage_phases
         .iter()
         .position(|p| p.phase_id == phase.phase_id)
@@ -1206,13 +1313,8 @@ pub async fn get_project_gantt(
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?
     };
-    phase_rows.sort_by(|a, b| match (&a.sort_key, &b.sort_key) {
-        (Some(ka), Some(kb)) => ka
-            .cmp(kb)
-            .then_with(|| a.plan_start_at.cmp(&b.plan_start_at)),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => a.plan_start_at.cmp(&b.plan_start_at),
+    phase_rows.sort_by(|a, b| {
+        cmp_sort_key_then_plan_start(&a.sort_key, &a.plan_start_at, &b.sort_key, &b.plan_start_at)
     });
     let phase_ids: Vec<Uuid> = phase_rows.iter().map(|p| p.phase_id).collect();
 
@@ -1239,13 +1341,8 @@ pub async fn get_project_gantt(
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?
     };
-    workflow_rows.sort_by(|a, b| match (&a.sort_key, &b.sort_key) {
-        (Some(ka), Some(kb)) => ka
-            .cmp(kb)
-            .then_with(|| a.plan_start_at.cmp(&b.plan_start_at)),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => a.plan_start_at.cmp(&b.plan_start_at),
+    workflow_rows.sort_by(|a, b| {
+        cmp_sort_key_then_plan_start(&a.sort_key, &a.plan_start_at, &b.sort_key, &b.plan_start_at)
     });
 
     Ok(ProjectGanttDto {

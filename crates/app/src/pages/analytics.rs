@@ -258,8 +258,8 @@ fn ReadOnlyGanttChart(
         <div class="h-128 overflow-auto rounded-md border border-input bg-neutral-surface scroll-smooth">
             <div class="flex min-w-max">
                 // Fixed 220px left tree column
-                <div class="sticky left-0 z-20 w-[220px] shrink-0 border-r border-input bg-neutral-surface">
-                    <div class="h-16 border-b border-input flex flex-col justify-end px-4 pb-2 relative">
+                <div class="sticky left-0 z-30 w-[220px] shrink-0 border-r border-input bg-neutral-surface">
+                    <div class="sticky top-0 z-30 h-16 border-b border-input bg-neutral-surface flex flex-col justify-end px-4 pb-2">
                         <div class="absolute inset-x-0 top-8 h-px bg-input"></div>
                         <span class="text-xs font-semibold text-foreground">{level.header_label()}</span>
                     </div>
@@ -280,7 +280,7 @@ fn ReadOnlyGanttChart(
 
                 // Timeline pane
                 <div class="relative flex-1" style=format!("width: {timeline_px}px;")>
-                    <div class="sticky top-0 z-10 h-16 border-b border-input bg-neutral-surface">
+                    <div class="sticky top-0 z-20 h-16 border-b border-input bg-neutral-surface">
                         <div class="flex h-8 border-b border-input">
                             {months.into_iter().map(|(label, px)| view! {
                                 <div class="flex items-center justify-center border-r border-input font-mono text-[11px] font-medium tracking-[0.08em] text-muted-foreground shrink-0" style=format!("width: {px}px;")>
@@ -305,7 +305,7 @@ fn ReadOnlyGanttChart(
                         </div>
 
                         <div class="pointer-events-none absolute top-0 bottom-0 z-10 w-[2px] gantt-today-line" style=format!("left: {today_pct:.3}%;")>
-                            <span class="absolute -top-5 -translate-x-1/2 rounded bg-destructive px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wider text-destructive-foreground whitespace-nowrap">
+                            <span class="absolute top-1 -translate-x-1/2 rounded bg-destructive px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wider text-destructive-foreground whitespace-nowrap shadow-xs">
                                 "TODAY"
                             </span>
                         </div>

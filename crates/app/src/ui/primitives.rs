@@ -3,7 +3,7 @@ use crate::ui::{
     INPUT_BASE_CLASS, INPUT_ERROR_CLASS, Input,
 };
 use biji_ui::components::separator as biji_separator;
-use domain::{TAG_COLORS, get_pastel_style};
+use domain::{COUNTRY_CODES, TAG_COLORS, get_pastel_style, parse_phone_number};
 use icondata as i;
 use leptos::prelude::*;
 use leptos_icons::Icon;
@@ -165,23 +165,6 @@ pub fn PasswordInput(
     }
 }
 
-const COUNTRY_CODES: [(&str, &str, &str); 14] = [
-    ("US", "United States", "+1"),
-    ("PH", "Philippines", "+63"),
-    ("GB", "United Kingdom", "+44"),
-    ("CA", "Canada", "+1"),
-    ("AU", "Australia", "+61"),
-    ("SG", "Singapore", "+65"),
-    ("JP", "Japan", "+81"),
-    ("DE", "Germany", "+49"),
-    ("FR", "France", "+33"),
-    ("IN", "India", "+91"),
-    ("AE", "United Arab Emirates", "+971"),
-    ("NZ", "New Zealand", "+64"),
-    ("MY", "Malaysia", "+60"),
-    ("KR", "South Korea", "+82"),
-];
-
 /// Phone input with country-code selector matching `src/components/ui/phone-input.tsx`.
 #[component]
 pub fn PhoneInput(
@@ -190,34 +173,32 @@ pub fn PhoneInput(
     #[prop(optional, into)] placeholder: Option<String>,
     #[prop(optional)] has_error: Signal<bool>,
 ) -> impl IntoView {
-    let selected_code = RwSignal::new("+1".to_string());
-    let local_part = RwSignal::new({
-        let cur = value.get_untracked();
-        if cur.starts_with('+') {
-            cur.split_once(' ')
-                .map(|(_, r)| r.to_string())
-                .unwrap_or(cur)
-        } else {
-            cur
-        }
-    });
+    let (init_code, init_local) = parse_phone_number(&value.get_untracked());
+    let selected_code = RwSignal::new(init_code.to_string());
+    let local_part = RwSignal::new(init_local);
+    let last_emitted = RwSignal::new(value.get_untracked());
 
     Effect::new(move |_| {
         let raw = value.get();
-        if raw.is_empty() && !local_part.get_untracked().is_empty() {
-            local_part.set(String::new());
+        if raw != last_emitted.get_untracked() {
+            let (code, local) = parse_phone_number(&raw);
+            selected_code.set(code.to_string());
+            local_part.set(local);
+            last_emitted.set(raw);
         }
     });
 
     let sync_value = move |code: String, num: String| {
         let trimmed = num.trim();
-        if trimmed.is_empty() {
-            value.set(String::new());
+        let next = if trimmed.is_empty() {
+            String::new()
         } else if trimmed.starts_with('+') {
-            value.set(trimmed.to_string());
+            trimmed.to_string()
         } else {
-            value.set(format!("{code} {trimmed}"));
-        }
+            format!("{code} {trimmed}")
+        };
+        last_emitted.set(next.clone());
+        value.set(next);
     };
 
     view! {
@@ -255,7 +236,7 @@ pub fn PhoneInput(
     }
 }
 
-/// Accessible modal shell with backdrop dismissal.
+/// Accessible modal shell with backdrop and Escape-key dismissal.
 #[component]
 pub fn Modal(
     open: Signal<bool>,
@@ -265,6 +246,13 @@ pub fn Modal(
 ) -> impl IntoView {
     let mw = max_width.unwrap_or_else(|| "max-w-lg".to_string());
     let children = StoredValue::new(children);
+
+    let esc_handle = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() == "Escape" && open.get_untracked() {
+            on_close.run(());
+        }
+    });
+    on_cleanup(move || esc_handle.remove());
 
     view! {
         <Show when=move || open.get()>
@@ -411,6 +399,13 @@ pub fn ConfirmPhraseModal(
 /// Full-screen image lightbox matching `src/shared/ui/image-lightbox.tsx`.
 #[component]
 pub fn ImageLightbox(src: RwSignal<Option<String>>) -> impl IntoView {
+    let esc_handle = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() == "Escape" && src.get_untracked().is_some() {
+            src.set(None);
+        }
+    });
+    on_cleanup(move || esc_handle.remove());
+
     view! {
         <Show when=move || src.get().is_some()>
             <div

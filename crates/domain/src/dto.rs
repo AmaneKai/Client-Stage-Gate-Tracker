@@ -240,6 +240,10 @@ pub struct StageSummaryDto {
     pub actual_start_at: Option<DateTime<Utc>>,
     pub actual_end_at: Option<DateTime<Utc>>,
     pub approved: bool,
+    pub phases: CountProgressDto,
+    pub modules: CountProgressDto,
+    pub workflows: CountProgressDto,
+    pub tickets: CountProgressDto,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

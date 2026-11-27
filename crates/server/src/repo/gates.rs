@@ -155,6 +155,7 @@ pub async fn get_gate_overview(
 
 pub async fn decide_gate(
     db: &DatabaseConnection,
+    supabase_url: &str,
     user_id: Uuid,
     input: GateDecisionInput,
 ) -> AppResult<()> {
@@ -163,6 +164,7 @@ pub async fn decide_gate(
             "Decision must be APPROVED or REJECTED.".into(),
         ));
     }
+    crate::crypto::validate_storage_image_urls(&input.image_urls, supabase_url)?;
 
     let project_id = authz::resolve_gate_project(db, input.gate_id).await?;
     authz::assert_project_client(
@@ -436,6 +438,7 @@ pub async fn get_gate_comments(
 
 pub async fn create_gate_comment(
     db: &DatabaseConnection,
+    supabase_url: &str,
     user_id: Uuid,
     gate_id: Uuid,
     description: &str,
@@ -448,6 +451,7 @@ pub async fn create_gate_comment(
     if text.is_empty() && image_urls.is_empty() {
         return Err(AppError::Validation("Comment cannot be empty.".into()));
     }
+    crate::crypto::validate_storage_image_urls(&image_urls, supabase_url)?;
 
     let gate = gates::Entity::find_by_id(gate_id)
         .one(db)

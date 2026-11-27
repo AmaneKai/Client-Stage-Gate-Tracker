@@ -1,153 +1,64 @@
-# REASONIX.md — Stage-Gate Project
+# REASONIX.md — Client Stage-Gate Tracker
 
-> Canonical project memory for Reasonix Code. Covers stack, design rules, and
-> schema clarifications. Update as the codebase evolves.
+> Canonical project memory for the Rust workspace. Covers stack, workspace
+> layout, design rules, and schema invariants. Update as the codebase evolves.
 
 ---
 
 ## Stack
 
-- **Framework**: Next.js (App Router)
-- **ORM**: Prisma, client output at `src/lib/generated/prisma`
-- **Database**: PostgreSQL via Supabase
-- **Auth**: Supabase Auth (`auth.users` bridged 1:1 to `public.Profiles`)
-- **Frontend data flow**: TanStack Query → server actions → Prisma → DB
-- **FSD layers**: `app → features → entities → shared`
+- **Language & Toolchain**: Rust (edition 2024, `cargo-leptos`)
+- **Full-Stack Web**: Leptos 0.8 (SSR + WASM hydration) + Axum 0.8
+- **ORM**: SeaORM 1.1 (`crates/entity` mapped 1:1 to PostgreSQL tables/enums)
+- **Database & Auth**: PostgreSQL + Supabase Auth (`auth.users` bridged 1:1 to `public."Profiles"`) + Supabase Storage (`contracts`, `images`)
+- **Validation**: `garde` (`crates/domain/src/validation.rs`)
+- **Styling**: Tailwind CSS v4 (`style/tailwind.css`)
 
 ---
 
-## Key Design Rules
+## Workspace Layout
 
-1. **Soft deletes**: All domain tables use `is_deleted` + `deleted_at`. Join tables
-   (`RoleAssignments`, `RolePermissions`, `TicketAssigned`, `TicketTags`) are
-   hard-deleted only when the relationship is explicitly removed or the parent
-   entity is hard-deleted. Soft-deleting an entity does NOT cascade to join rows.
-2. **UUIDs originate from the DB** — never generate client-side.
-3. **TicketAssigned diff-ing**: Updates compute add/remove diffs; never nuke-all.
-   Original `assigned_date` must be preserved for unchanged entries.
-4. **Contracts are 1:1 with Projects** (`project_id @unique`). Blank on creation;
-   PO uploads the file; both PO and Client sign independently.
-5. **A project always has a client** — the only Clients↔Projects link is
-   `Contracts.client_id`, which is **NOT NULL** (enforced in the DB since
-   `0_init`). `createProject` creates the contract unconditionally (validation
-   requires `client_id`), and `updateProject` updates the contract's client
-   atomically. Never relax `client_id` to nullable at any layer.
-6. **Gates have no name/description** — identified by `number` only. A gate is
-   approved by the presence of a `GateSignatures` row (exactly one client signature).
-7. **Polymorphic integrity**: `Comments.(parent_type, parent_id)` and
-   `Images.(parent_type, parent_id)` rely on app-level referential integrity
-   (no DB-level FK to the polymorphic targets).
-
----
-
-## Schema Clarifications (Canonical)
-
-### Tickets always belong to a Workflow
-
-`Tickets.workflow_id` is **NOT nullable** — every ticket must belong to a
-workflow. The previous documentation described it as nullable ("can exist outside
-a workflow"), which was incorrect.
-
-### HistoryEvent DELETE action
-
-The `DELETE` action in the `HistoryEvent.action` enum records who **soft-deleted
-a ticket** — it does NOT mean a profile was deleted. `target_profile_id` tracks
-who was `ASSIGNED` or `UNASSIGNED` only. For `DELETE` events, `target_profile_id`
-is not meaningful (the ticket itself is the subject of the deletion).
-
----
-
-## File Map
-
-| Concern | Path |
+| Crate | Purpose |
 |---|---|
-| Prisma schema | `prisma/schema.prisma` |
-| Schema analysis (full) | `SCHEMA_ANALYSIS.md` |
-| Permissions matrix | `project_permissions.txt` |
-| Stage tree query | `src/entities/stage/stageActions.ts` |
-| Ticket mutations | `src/entities/ticket/ticketActions.ts` |
-| Query key factory | `src/shared/query/keys.ts` |
-| Zod schemas | `src/shared/schemas/` |
-| Stage editor feature | `src/features/stage-editor/` |
+| `crates/domain` | Pure SSR + WASM types, DTOs, enums, business rules (`rules.rs`), `AppError`/`AppResult`, and `garde` validation inputs |
+| `crates/entity` | SeaORM 1.1 entities & PostgreSQL enum definitions (do **not** alter table names, column names, or enum variants) |
+| `crates/server` | Server-only Axum routes/middleware (`http.rs`), `AppState` (`state.rs`), Supabase REST/Auth/Storage client (`supabase.rs`), crypto/PKCE/URL helpers (`crypto.rs`), authorization guards (`authz.rs`), and SeaORM repositories (`repo/`) |
+| `crates/app` | Leptos 0.8 UI, pages (`pages/`), shell (`shell/`), reusable UI primitives (`ui/`), `#[server]` functions (`api.rs`), and the Axum SSR entrypoint (`main.rs`) |
 
-## Schema maintenance (read this before `db pull` / `db push`)
+---
 
-`db pull` must include the `auth` schema (a cross-schema FK on `Profiles`
-fails with P4002 otherwise), which reintroduces ~22 Supabase auth tables —
-always run the prune script afterwards:
+## Non-Negotiable Architecture Rules
+
+1. **Dual-target compilation (`ssr` & `hydrate`)**: Keep all `server` crate imports strictly behind `#[cfg(feature = "ssr")]` or inside `#[server]` function bodies so both `--no-default-features --features ssr` and `--no-default-features --features hydrate --target wasm32-unknown-unknown` compile cleanly.
+2. **Single-threaded Tokio runtime with 16 MiB stack**: `crates/app/src/main.rs` intentionally spawns the server on a `new_current_thread` runtime with a 16 MiB stack for Leptos SSR. Do not replace it with a default multi-threaded runtime.
+3. **Transactions for multi-table writes**: Wrap all multi-table DB mutations in SeaORM transactions (`db.begin().await` → `txn.commit().await`).
+4. **Centralized AuthZ**: Preserve existing authorization guards in `crates/server/src/authz.rs` and return `domain::AppResult<T>` from every repository function.
+5. **Storage & URL safety**: Image URLs persisted on tickets, comments, gates, and issues must pass `validate_storage_image_urls` against `{supabase_url}/storage/v1/object/public/images/`. Contract PDFs are uploaded to `{project_id}/{uuid}.pdf` and old storage objects are deleted only after DB commit succeeds.
+
+---
+
+## Key Domain & Schema Rules
+
+1. **Soft deletes**: Domain tables use `is_deleted` + `deleted_at`. Join tables (`RoleAssignments`, `RolePermissions`, `TicketAssigned`, `TicketTags`) are hard-deleted only when the relationship is removed. Soft-deleting an entity does not cascade-delete join rows.
+2. **UUIDs originate from the DB** (except generated storage object keys like `{project_id}/{uuid}.pdf`).
+3. **TicketAssigned diff-ing**: Updates compute add/remove diffs rather than delete-all/re-insert, preserving original `assigned_date` for unchanged entries.
+4. **Contracts are 1:1 with Projects** (`project_id` unique). Blank on project creation (`file_path = NULL`); PO uploads the PDF; both PO and Client sign independently. Deleting a contract clears `file_path`, `contract_name`, and signature fields while keeping `is_deleted = false` so the `Contracts.client_id` link remains intact, and reverts `Projects.status` to `Pending`.
+5. **A project always has a client**: The only Clients↔Projects link is `Contracts.client_id`, which is **NOT NULL**. Creating a project unconditionally inserts its contract row, and updating a project's client updates the contract row atomically. Never relax `client_id` to nullable or soft-delete the contract row.
+6. **Gates have no name/description**: Identified by `number` only. Approval is recorded via `GateSignatures` (one client signature).
+7. **Polymorphic integrity**: `Comments.(parent_type, parent_id)` and `Images.(parent_type, parent_id)` enforce referential integrity at the application layer.
+8. **Tickets always belong to a Workflow**: `Tickets.workflow_id` is **NOT NULL**. Subtasks are capped at 1 level deep within the same `workflow_id`.
+9. **HistoryEvent `DELETE` action**: Records who **soft-deleted a ticket** (not a profile deletion). `target_profile_id` is meaningful for `ASSIGNED` / `UNASSIGNED` / `WATCHER_CHANGED` only.
+
+---
+
+## Verification Commands
+
+Run all five checks before considering any change complete:
 
 ```bash
-npx prisma db pull
-node scripts/prune-auth-models.mjs   # strips auth models/enums, keeps users
-git diff prisma/schema.prisma        # ← review EVERY semantic change
-node scripts/verify-prisma-relations.mjs  # ← fail-fast guard (also in CI)
-npx prisma generate
+cargo fmt --all -- --check
+cargo clippy -p domain -p entity -p server --all-targets -- -D warnings
+cargo clippy -p app --no-default-features --features ssr -- -D warnings
+cargo check -p app --lib --no-default-features --features hydrate --target wasm32-unknown-unknown
+cargo test -p domain -p server
 ```
-
----
-
-## Definition of Done (Task 4.5)
-
-Every task in `docs/planned-codebase-changes.md` must record, at sign-off:
-
-1. **Dependencies & prerequisites** — packages added/removed; prior tasks it
-   builds on.
-2. **DB migration & rollback impact** — migration files created (pending
-   deploy), or explicitly "no schema change".
-3. **Acceptance criteria** — the ACs from the plan task, restated as verified.
-4. **Tests required** — unit/component tests added, with counts.
-5. **Verification commands** — the actual commands run and their results
-   (`prisma validate`, `tsc --noEmit`, `vitest run`, `eslint`, `next build`,
-   `knip`).
-
-## Library Policy (Task 4.5)
-
-- **Conditional (add only on measured need):** `nuqs` (typed URL search
-  params), `date-fns` (only if the shared native date adapter becomes too
-  complex — define timezone/UTC policy first), Storybook (only if the team
-  maintains component stories; should replace `/dev/ui` showcase),
-  Sentry (before production launch, with ownership/privacy/alerting policy).
-- **Avoid list:** Redux, Zustand, Axios, Lodash, Moment.js, generic Prisma
-  repository frameworks, second form/query libraries, auto-import plugins —
-  unless a measured need appears that the current stack cannot meet.
-
----
-
-## JDocMunch (docs index) — how to use it
-
-JDocMunch = the `jdocmunch-mcp` stdio server (uvx, v1.126.0). Indexes live at
-`~/.doc-index/<owner>/<repo>/`; the run log lives in `docs/jdocmunch.md`.
-
-**Rule 1 — never guess repo handles.** Models (e.g. DeepSeek) routinely guess
-names from training data that no longer match reality (`prisma/docs` → renamed
-to `prisma/web`, FSD org `feature-sliced-design` → `feature-sliced`). Bare
-repo-name resolution is a case-sensitive glob on `~/.doc-index/*/<name>.json`,
-so a wrong guess fails hard. **Call `doc_list_repos` first** (or
-`get_index_overview`) to get the exact handle.
-
-**Rule 2 — canonical handles** (renamed/moved repos are stored under the name
-models actually guess, via the `name` override at index time):
-
-| Topic | Handle | Source repo |
-|---|---|---|
-| Prisma | `prisma/prisma` | `prisma/web` (the docs repo; was `prisma/docs`) |
-| FSD v2.1 skills | `feature-sliced/feature-sliced-design` | `feature-sliced/skills` |
-| Playwright | `local/playwright` | local mirror `~/.cache/jdocmunch-mirrors/playwright` (docs/ sparse) |
-| knip | `webpro-nl/knip` | org moved from `webpro` |
-| Next.js | `vercel/next.js` | (bare `next.js` also resolves) |
-| Base UI | `mui/base-ui` | (bare `base-ui` resolves) |
-
-**Rule 3 — updating indexes.** `doc_index_repo(url=..., incremental=true,
-use_ai_summaries=false)`; skip unchanged SHAs automatically. **Stop immediately
-on a rate-limit error**: a mid-fetch 403 makes failed files look "deleted" and
-prunes them from the index (this happened to `lucide-icons/lucide` once;
-repair = full re-index with `incremental=false`). The GitHub token lives in
-`~/.reasonix/config.toml` (`GITHUB_TOKEN`); its hourly core quota is shared
-with the whole desktop app.
-
-**Sandbox note:** the Reasonix sandbox mounts `/home` read-only — only the
-workspace, `~/.cache`, and `~/.npm` are writable. Index updates must be staged
-via `DOC_INDEX_PATH=~/.cache/doc-index` and applied with
-`~/.cache/jcm-update/apply.sh` on the host (or by adding `~/.doc-index` to the
-sandbox allow-write mounts).
-

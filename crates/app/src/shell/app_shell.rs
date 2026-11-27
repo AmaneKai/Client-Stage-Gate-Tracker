@@ -89,7 +89,7 @@ pub fn AppShell(children: Children) -> impl IntoView {
         }
     });
 
-    let show_clients_link = move || auth.profile.get().map(|p| !p.is_client()).unwrap_or(true);
+    let show_clients_link = move || auth.profile.get().is_some_and(|p| !p.is_client());
 
     let nav_item = move |label: &'static str, href: &'static str, icon_data: icondata::Icon| {
         let active = move || location.pathname.get().starts_with(href);
@@ -181,7 +181,7 @@ pub fn AppShell(children: Children) -> impl IntoView {
             <div class="flex flex-1 flex-col min-w-0 overflow-hidden">
                 <TopNav />
                 <main class="flex-1 overflow-y-auto">
-                    <div class="min-h-[80vh] max-w-[75vw] mx-auto p-8">
+                    <div class="min-h-[80vh] w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
                         {children()}
                     </div>
                 </main>

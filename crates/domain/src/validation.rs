@@ -80,19 +80,42 @@ fn validate_specific_type<'a>(issue_type: &'a str) -> impl FnOnce(&str, &()) -> 
     }
 }
 
+fn humanize_validation_message(path: &str, raw: &str) -> String {
+    if raw.starts_with("not a valid email") {
+        return "Enter a valid email address".to_string();
+    }
+    if raw == "length is lower than 1" {
+        return "This field is required".to_string();
+    }
+    if let Some(min) = raw.strip_prefix("length is lower than ") {
+        if path.contains("password") {
+            return format!("Password must be at least {min} characters");
+        }
+        return format!("Must be at least {min} characters");
+    }
+    if let Some(max) = raw.strip_prefix("length is greater than ") {
+        return format!("Must be {max} characters or fewer");
+    }
+    if raw.starts_with("not a valid url") {
+        return "Enter a valid URL".to_string();
+    }
+    raw.to_string()
+}
+
 pub fn first_validation_error(report: &garde::Report) -> String {
     report
         .iter()
         .next()
-        .map(|(_, err)| err.message().to_string())
+        .map(|(path, err)| humanize_validation_message(&path.to_string(), err.message()))
         .unwrap_or_else(|| "Validation failed.".to_string())
 }
 
 pub fn field_validation_errors(report: &garde::Report) -> HashMap<String, String> {
     let mut map = HashMap::new();
     for (path, err) in report.iter() {
-        map.entry(path.to_string())
-            .or_insert_with(|| err.message().to_string());
+        let key = path.to_string();
+        let msg = humanize_validation_message(&key, err.message());
+        map.entry(key).or_insert(msg);
     }
     map
 }

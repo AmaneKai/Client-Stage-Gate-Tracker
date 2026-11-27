@@ -1,0 +1,14 @@
+.git
+.github
+.idea
+.env
+.env.*
+!.env.example
+target
+node_modules
+scripts
+supabase
+*.md
+Dockerfile
+docker-compose.yml
+.dockerignore

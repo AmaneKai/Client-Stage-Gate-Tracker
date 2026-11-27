@@ -344,6 +344,7 @@ async fn load_my_contracts(
         contracts::Entity::find()
             .filter(contracts::Column::ClientId.eq(cid))
             .filter(contracts::Column::IsDeleted.eq(false))
+            .filter(contracts::Column::FilePath.is_not_null())
             .all(db)
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?
@@ -369,6 +370,7 @@ async fn load_my_contracts(
         contracts::Entity::find()
             .filter(contracts::Column::ProjectId.is_in(pids))
             .filter(contracts::Column::IsDeleted.eq(false))
+            .filter(contracts::Column::FilePath.is_not_null())
             .all(db)
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?

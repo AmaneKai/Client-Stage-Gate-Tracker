@@ -228,3 +228,52 @@ pub fn format_tin(raw: &str) -> String {
     }
     out
 }
+
+pub const COUNTRY_CODES: [(&str, &str, &str); 14] = [
+    ("US", "United States", "+1"),
+    ("PH", "Philippines", "+63"),
+    ("GB", "United Kingdom", "+44"),
+    ("CA", "Canada", "+1"),
+    ("AU", "Australia", "+61"),
+    ("SG", "Singapore", "+65"),
+    ("JP", "Japan", "+81"),
+    ("DE", "Germany", "+49"),
+    ("FR", "France", "+33"),
+    ("IN", "India", "+91"),
+    ("AE", "United Arab Emirates", "+971"),
+    ("NZ", "New Zealand", "+64"),
+    ("MY", "Malaysia", "+60"),
+    ("KR", "South Korea", "+82"),
+];
+
+/// Parses an E.164 or space-separated phone number into `(dial_code, local_number)`.
+/// Matches longest known dial prefix first (e.g. `+971`, `+63` before `+1`).
+/// Unknown `+...` prefixes are preserved untouched in the local part so they are never overwritten to `+1`.
+pub fn parse_phone_number(raw: &str) -> (&'static str, String) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return ("+1", String::new());
+    }
+    if trimmed.starts_with('+') {
+        let mut best: Option<&'static str> = None;
+        for &(_, _, dial) in &COUNTRY_CODES {
+            if trimmed.starts_with(dial) && best.is_none_or(|prev| dial.len() > prev.len()) {
+                let rest = &trimmed[dial.len()..];
+                if rest.is_empty()
+                    || rest.starts_with(' ')
+                    || rest.starts_with('-')
+                    || rest.starts_with('(')
+                    || rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+                {
+                    best = Some(dial);
+                }
+            }
+        }
+        if let Some(dial) = best {
+            let rest = trimmed[dial.len()..].trim_start().to_string();
+            return (dial, rest);
+        }
+        return ("+1", trimmed.to_string());
+    }
+    ("+1", trimmed.to_string())
+}

@@ -18,7 +18,6 @@ server = { path = "../server", optional = true }
 leptos = { workspace = true }
 leptos_router = { workspace = true }
 leptos_meta = { workspace = true }
-leptos-fetch = { workspace = true }
 leptos-use-clipboard = { workspace = true }
 leptos-use-on-click-outside = { workspace = true }
 leptos-use-fn-debounce-throttle = { workspace = true }

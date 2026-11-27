@@ -15,6 +15,34 @@ use uuid::Uuid;
 
 pub const ACCESS_COOKIE: &str = "csgt_access_token";
 pub const REFRESH_COOKIE: &str = "csgt_refresh_token";
+pub const PKCE_VERIFIER_COOKIE: &str = "csgt_pkce_verifier";
+
+pub fn build_pkce_verifier_cookie(verifier: String, is_production: bool) -> Cookie<'static> {
+    let mut raw = format!(
+        "{PKCE_VERIFIER_COOKIE}={verifier}; Path=/signup-callback; HttpOnly; SameSite=Lax; Max-Age=900"
+    );
+    if is_production {
+        raw.push_str("; Secure");
+    }
+    Cookie::parse(raw).unwrap_or_else(|_| {
+        let mut cookie = Cookie::new(PKCE_VERIFIER_COOKIE, verifier);
+        cookie.set_path("/signup-callback");
+        cookie.set_http_only(true);
+        cookie.set_same_site(SameSite::Lax);
+        cookie.set_secure(is_production);
+        cookie
+    })
+}
+
+pub fn build_clear_pkce_verifier_cookie(is_production: bool) -> Cookie<'static> {
+    let mut cookie = Cookie::new(PKCE_VERIFIER_COOKIE, "");
+    cookie.set_path("/signup-callback");
+    cookie.set_http_only(true);
+    cookie.set_same_site(SameSite::Lax);
+    cookie.set_secure(is_production);
+    cookie.make_removal();
+    cookie
+}
 
 pub fn build_session_cookies(
     access_token: String,
@@ -120,6 +148,16 @@ pub async fn session_middleware(
     mut req: Request,
     next: Next,
 ) -> Response {
+    let path = req.uri().path();
+    if path.starts_with("/pkg/")
+        || path.starts_with("/assets/")
+        || path == "/favicon.ico"
+        || path == "/signup-callback"
+    {
+        req.extensions_mut().insert(None::<SessionUser>);
+        return next.run(req).await;
+    }
+
     let mut refreshed_cookies: Option<(Cookie<'static>, Cookie<'static>)> = None;
     let mut session_user: Option<SessionUser> = None;
 
@@ -138,7 +176,8 @@ pub async fn session_middleware(
                     if let Some(refresh_cookie) = jar.get(REFRESH_COOKIE) {
                         let refresh = refresh_cookie.value();
                         if !refresh.is_empty()
-                            && let Ok(sess) = state.supabase.refresh_session(refresh).await
+                            && let Ok(sess) =
+                                state.refresh_dedup.refresh(&state.supabase, refresh).await
                         {
                             session_user = Some(SessionUser {
                                 user_id: sess.user.id,
@@ -181,12 +220,36 @@ pub struct CallbackQuery {
 /// GET /signup-callback?code=...
 pub async fn signup_callback_handler(
     State(state): State<AppState>,
+    jar: CookieJar,
     Query(query): Query<CallbackQuery>,
 ) -> Response {
-    let Some(code) = query.code.filter(|c| !c.trim().is_empty()) else {
-        return Redirect::to("/login").into_response();
+    let clear_verifier = build_clear_pkce_verifier_cookie(state.config.is_production);
+    let append_clear = |resp: &mut Response| {
+        if let Ok(v) = HeaderValue::from_str(&clear_verifier.to_string()) {
+            resp.headers_mut().append(header::SET_COOKIE, v);
+        }
     };
-    match state.supabase.exchange_code_for_session(&code).await {
+
+    let Some(code) = query.code.filter(|c| !c.trim().is_empty()) else {
+        let mut resp = Redirect::to("/login").into_response();
+        append_clear(&mut resp);
+        return resp;
+    };
+    let Some(verifier) = jar
+        .get(PKCE_VERIFIER_COOKIE)
+        .map(|c| c.value().trim().to_string())
+        .filter(|v| !v.is_empty())
+    else {
+        let mut resp = Redirect::to("/login").into_response();
+        append_clear(&mut resp);
+        return resp;
+    };
+
+    match state
+        .supabase
+        .exchange_code_for_session(&code, &verifier)
+        .await
+    {
         Ok(sess) => {
             let (access, refresh) = build_session_cookies(
                 sess.access_token,
@@ -194,6 +257,7 @@ pub async fn signup_callback_handler(
                 state.config.is_production,
             );
             let mut resp = Redirect::to("/dashboard").into_response();
+            append_clear(&mut resp);
             let headers = resp.headers_mut();
             if let Ok(v) = HeaderValue::from_str(&access.to_string()) {
                 headers.append(header::SET_COOKIE, v);
@@ -203,7 +267,11 @@ pub async fn signup_callback_handler(
             }
             resp
         }
-        Err(_) => Redirect::to("/login").into_response(),
+        Err(_) => {
+            let mut resp = Redirect::to("/login").into_response();
+            append_clear(&mut resp);
+            resp
+        }
     }
 }
 
@@ -370,16 +438,12 @@ pub async fn upload_contract_handler(
         ));
     }
 
-    let sanitized: String = contract_name
-        .chars()
-        .map(|c| if c == '/' || c == '\\' { '-' } else { c })
-        .collect();
-    let file_path = format!("{project_id}/{sanitized}.pdf");
+    let file_path = format!("{project_id}/{}.pdf", Uuid::new_v4());
 
-    // Upload to storage FIRST — never hard-delete the Contracts row if storage upload fails (Bug Fix #2).
+    // Upload to a unique UUID path first so we never clobber the active PDF before DB commit.
     if let Err(e) = state
         .supabase
-        .upload_object("contracts", &file_path, "application/pdf", bytes, true)
+        .upload_object("contracts", &file_path, "application/pdf", bytes, false)
         .await
     {
         return error_response(e);
@@ -393,7 +457,18 @@ pub async fn upload_contract_handler(
     )
     .await
     {
-        Ok(detail) => (StatusCode::OK, Json(detail)).into_response(),
+        Ok((detail, previous_file_path)) => {
+            if let Some(old_path) = previous_file_path
+                && old_path != file_path
+                && repo::contracts::is_safe_contract_path(project_id, &old_path)
+            {
+                let _ = state
+                    .supabase
+                    .delete_objects("contracts", &[old_path])
+                    .await;
+            }
+            (StatusCode::OK, Json(detail)).into_response()
+        }
         Err(e) => {
             let _ = state
                 .supabase

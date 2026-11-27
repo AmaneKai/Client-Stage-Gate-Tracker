@@ -423,7 +423,7 @@ pub fn ClientsPage() -> impl IntoView {
                                         <PhoneInput id="client-form-phone" value=f_phone has_error=has_err("phone") />
                                     </FormField>
                                     <FormField label="Billing Address" required=true error=err_for("billing_address")>
-                                        <Textarea value=f_address rows=4 placeholder="4050 Oz Street" attr:maxlength="50" has_error=has_err("billing_address") />
+                                        <Textarea value=f_address rows=4 placeholder="4050 Oz Street" attr:maxlength="120" has_error=has_err("billing_address") />
                                     </FormField>
                                     <DialogFooter class="mt-2">
                                         <Button variant=ButtonVariant::Outline attr:r#type="button" on:click=move |_| form_open.set(false)>"Cancel"</Button>

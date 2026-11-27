@@ -1,55 +1,33 @@
 # Project Guidance
 
-<!-- intent-skills:start -->
-## Skill Loading
+This repository is a full-stack Rust workspace built with **Leptos 0.8** (SSR + WASM hydration), **Axum 0.8**, **SeaORM 1.1**, **PostgreSQL / Supabase**, and **Tailwind CSS v4**.
 
-Before editing files for a substantial task:
-- Run `npx @tanstack/intent@latest list` from the workspace root to see available local skills.
-- If a listed skill matches the task, run `npx @tanstack/intent@latest load <package>#<skill>` before changing files.
-- Use the loaded `SKILL.md` guidance while making the change.
-- Monorepos: when working across packages, run the skill check from the workspace root and prefer the local skill for the package being changed.
-- Multiple matches: prefer the most specific local skill for the package or concern you are changing; load additional skills only when the task spans multiple packages or concerns.
-<!-- intent-skills:end -->
+## Workspace Structure
 
-## Reasonix & Superpowers Skills — STOP. Load a skill before you act.
+- `crates/domain` — Shared SSR + WASM DTOs, enums, business rules, `AppError`/`AppResult`, and `garde` validation. Must stay free of server-only dependencies (`sea-orm`, `axum`, `reqwest`, `tokio`).
+- `crates/entity` — SeaORM 1.1 entity definitions mapped 1:1 to PostgreSQL tables and enums. Do **not** alter schema table names, column names, or enum values without an explicit migration plan.
+- `crates/server` — Server-only HTTP middleware/handlers (`http.rs`), `AppState` (`state.rs`), Supabase Auth/Storage client (`supabase.rs`), crypto/PKCE/URL validation (`crypto.rs`), authorization guards (`authz.rs`), and SeaORM repositories (`repo/`).
+- `crates/app` — Leptos 0.8 frontend and Axum SSR binary (`main.rs`), server functions (`api.rs`), pages (`pages/`), layout shell (`shell/`), and reusable UI primitives (`ui/`).
 
-This project ships skills under `skills/` and global skill sources (including `feature-sliced-design`). They only work if you load them.
+## Hard Constraints
 
-**The rule:** before you do ANYTHING non-trivial — before you `explore`, run `bash`, write code, or answer — STOP and check the skills index. If a skill might fit, load it. Process skill FIRST. Action SECOND.
+1. **SSR + WASM Feature Discipline**: Keep every `server` crate import strictly behind `#[cfg(feature = "ssr")]` or inside `#[server]` bodies. Never enable both `ssr` and `hydrate` at once.
+2. **Runtime Preservation**: Keep the single-threaded Tokio runtime (`new_current_thread` with a 16 MiB thread stack) in `crates/app/src/main.rs`.
+3. **Transactional Mutations**: Wrap every multi-table write in a SeaORM transaction (`db.begin().await` → `txn.commit().await`).
+4. **AuthZ & Error Contract**: Enforce permissions through `crates/server/src/authz.rs` and return `domain::AppResult<T>` from repository functions.
+5. **Contract–Client Link Invariant**: `Contracts.client_id` is the sole link between `Projects` and `Clients`. Never soft-delete `Contracts` rows when removing an uploaded PDF; clear file/signature columns and revert `Projects.status` to `Pending` instead.
+6. **Clean Browser Resources**: Any client-side `URL.createObjectURL` preview must be revoked on removal, reset, and `on_cleanup`, and `<input type="file">` values must be cleared after handling `on:change`.
 
-Match the situation:
+## Required Verification Suite
 
-| If… | Load this FIRST |
-|---|---|
-| starting a feature, or you have a rough idea | **superpowers-brainstorming** |
-| organizing project structure, deciding component/action placement, layer boundaries (`app`/`features`/`entities`/`shared`), or resolving cross-imports | **feature-sliced-design** |
-| a bug, a failing or flaky test, or anything surprising | **superpowers-systematic-debugging** |
-| writing or fixing any code | **superpowers-test-driven-development** |
-| you have a spec for a multi-step task | **superpowers-writing-plans** |
-| executing a written plan in this session | **superpowers-executing-plans** |
-| about to say "done" / "fixed" / "passing" | **superpowers-verification-before-completion** |
-| work is done and tests pass | **superpowers-finishing-a-development-branch** |
-| you got code-review feedback (from `review` or a human) | **superpowers-receiving-code-review** |
-| need an isolated workspace | **superpowers-using-git-worktrees** |
-| making or editing a skill | **superpowers-writing-skills** |
+Before finishing any change, verify that all five commands pass with zero warnings:
 
-Load it: `run_skill({ name: "<skill-name>", arguments: "<the task>" })`.
+```bash
+cargo fmt --all -- --check
+cargo clippy -p domain -p entity -p server --all-targets -- -D warnings
+cargo clippy -p app --no-default-features --features ssr -- -D warnings
+cargo check -p app --lib --no-default-features --features hydrate --target wasm32-unknown-unknown
+cargo test -p domain -p server
+```
 
-### Feature-Sliced Design (FSD) v2.1 Rule Set
-Whenever creating, moving, or refactoring files, strictly enforce FSD rules:
-1. **Layer Hierarchy:** Imports can only move downwards: `app` → `features` → `entities` → `shared`.
-2. **Entity Isolation:** Entities cannot import from other entities directly. Move shared types/actions to `src/entities/types.ts` or `src/shared/`.
-3. **UI Placement:** Reusable UI primitives (buttons, modals, toasts, inputs) belong in `src/shared/ui/` (Shadcn components). Business UI belongs in `src/features/<feature>/ui/`.
-
-These skills **supplement** Reasonix's native tools: use **`task`** (run a subagent), **`review`** (code-review a diff), **`wait`** (join parallel jobs), **`explore`** (investigate the codebase).
-
-## Red Flags — Stop and load a skill if you think:
-* "Just a simple question/task"
-* "Let me explore/look first"
-* "I'll just do this one thing first"
-* "This skill is overkill"
-
-## Priority
-1. User explicit instructions (`docs/planned-codebase-changes.md`, direct asks) win over everything.
-2. Skills override default behavior where they conflict.
-3. A user request says WHAT to do, never "skip the skill."
+See [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md), [INFRASTRUCTURE.md](INFRASTRUCTURE.md), and [REASONIX.md](REASONIX.md) for setup, local Docker/Supabase scripts, and architectural invariants.

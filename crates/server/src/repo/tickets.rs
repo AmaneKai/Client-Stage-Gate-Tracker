@@ -235,6 +235,7 @@ async fn log_history<C: ConnectionTrait>(
 
 pub async fn create_ticket(
     db: &DatabaseConnection,
+    supabase_url: &str,
     user_id: Uuid,
     input: TicketCreateInput,
 ) -> AppResult<Uuid> {
@@ -243,6 +244,7 @@ pub async fn create_ticket(
     input
         .validate()
         .map_err(|e| AppError::Validation(first_validation_error(&e)))?;
+    crate::crypto::validate_storage_image_urls(&input.image_urls, supabase_url)?;
 
     let txn = db
         .begin()
@@ -767,6 +769,41 @@ pub async fn update_ticket_parent(
         .map_err(|e| AppError::Internal(e.to_string()))?
         .ok_or_else(|| AppError::NotFound("Ticket not found.".into()))?;
 
+    if let Some(pid) = parent_id {
+        let parent = tickets::Entity::find_by_id(pid)
+            .filter(tickets::Column::IsDeleted.eq(false))
+            .one(db)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?
+            .ok_or_else(|| AppError::NotFound("Parent ticket not found.".into()))?;
+
+        if parent.workflow_id != ticket.workflow_id {
+            return Err(AppError::BadRequest(
+                "Parent ticket must belong to the same workflow.".into(),
+            ));
+        }
+
+        if parent.parent_id.is_some() {
+            return Err(AppError::BadRequest(
+                "Subtasks cannot be nested under another subtask.".into(),
+            ));
+        }
+
+        let has_children = tickets::Entity::find()
+            .filter(tickets::Column::ParentId.eq(ticket_id))
+            .filter(tickets::Column::IsDeleted.eq(false))
+            .one(db)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?
+            .is_some();
+
+        if has_children {
+            return Err(AppError::BadRequest(
+                "A ticket that already has subtasks cannot become a subtask.".into(),
+            ));
+        }
+    }
+
     let mut am: tickets::ActiveModel = ticket.into();
     am.parent_id = ActiveValue::Set(parent_id);
     am.update(db)
@@ -907,6 +944,7 @@ pub async fn get_ticket_activity(
 
 pub async fn create_ticket_comment(
     db: &DatabaseConnection,
+    supabase_url: &str,
     user_id: Uuid,
     ticket_id: Uuid,
     description: &str,
@@ -919,6 +957,7 @@ pub async fn create_ticket_comment(
     if text.is_empty() {
         return Err(AppError::Validation("Comment cannot be empty".into()));
     }
+    crate::crypto::validate_storage_image_urls(&image_urls, supabase_url)?;
 
     let txn = db
         .begin()
